@@ -1,4 +1,4 @@
-// Claude usage dashboard backend.
+// Claude + Codex usage dashboard backend.
 // One POST endpoint, body { action, ... }, header x-dashboard-key (admin key, view-only key, or empty for public view).
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -157,29 +157,121 @@ async function getJson(url: string, token: string) {
   return JSON.parse(text);
 }
 
-async function codexWorker(type: string, id?: string) {
-  const url = Deno.env.get("CODEX_WORKER_URL");
-  const secret = Deno.env.get("CODEX_WORKER_SECRET");
-  if (!url || !secret || new URL(url).protocol !== "https:") throw new Error("Configure the Codex worker HTTPS URL and secret in Supabase.");
-  const res = await fetch(url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(55000),
-    headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
-    body: JSON.stringify({ type, id }) });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Codex worker unavailable.");
-  return data;
+// Codex (ChatGPT) accounts: device-code sign-in with the Codex CLI's public client, all from this function.
+const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const CODEX_ISSUER = "https://auth.openai.com";
+const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_PENDING_AAD = "codex-pending";
+const CODEX_PENDING_MS = 15 * 60_000;
+
+async function codexFetch(url: string, init: RequestInit) {
+  const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const text = await res.text();
+  let data: any = null;
+  try { data = JSON.parse(text); } catch { /* non-JSON body */ }
+  return { status: res.status, ok: res.ok, data, text };
+}
+function jwtClaims(jwt: string): any {
+  try {
+    const part = (jwt || "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(new TextDecoder().decode(unb64(part + "=".repeat((4 - part.length % 4) % 4))));
+  } catch { return {}; }
+}
+const jwtExpiry = (jwt: string) => { const e = jwtClaims(jwt).exp; return typeof e === "number" ? e * 1000 : 0; };
+
+async function codexStart() {
+  const r = await codexFetch(`${CODEX_ISSUER}/api/accounts/deviceauth/usercode`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_id: CODEX_CLIENT_ID }),
+  });
+  const code = r.data?.user_code ?? r.data?.usercode;
+  if (!r.ok || !r.data?.device_auth_id || !code) throw new Error(`OpenAI did not start a device sign-in (${r.status}).`);
+  // The pending attempt is carried by the browser as a sealed blob, so nothing is stored until sign-in completes.
+  const id = await seal(JSON.stringify({ d: r.data.device_auth_id, u: code, t: Date.now() }), CODEX_PENDING_AAD);
+  return { id, url: `${CODEX_ISSUER}/codex/device`, code };
 }
 
-async function finishCodex(id: string, name: string) {
-  const profile = await codexWorker("finish", id);
-  const { count, error: countError } = await db.from("claude_usage_accounts").select("id", { head: true, count: "exact" });
-  if (countError) throw countError;
-  const { error } = await db.from("claude_usage_accounts").upsert({
-    id, provider: "codex", kind: "oauth", name: String(name || "Codex account").trim().slice(0, 80) || "Codex account",
-    account_email: profile.email || "", last_profile: { plan: profile.plan }, token_tail: "",
-    sealed_access: "", expires_at: 0, sort_order: count ?? 0
-  }, { onConflict: "id", ignoreDuplicates: true });
+async function finishCodex(attempt: string, name: string) {
+  let p: { d: string; u: string; t: number };
+  try { p = JSON.parse(await unseal(String(attempt || ""), CODEX_PENDING_AAD)); }
+  catch { throw new Error("Start Codex sign-in again."); }
+  if (Date.now() - p.t > CODEX_PENDING_MS) throw new Error("That device code expired. Start Codex sign-in again.");
+  const poll = await codexFetch(`${CODEX_ISSUER}/api/accounts/deviceauth/token`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_auth_id: p.d, user_code: p.u }),
+  });
+  if (poll.status === 403 || poll.status === 404) throw new Error("Not approved yet. Enter the code on OpenAI's page and approve, then click Save.");
+  if (!poll.ok || !poll.data?.authorization_code) throw new Error(`OpenAI sign-in failed (${poll.status}). Start Codex sign-in again.`);
+  const ex = await codexFetch(`${CODEX_ISSUER}/oauth/token`, {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code", client_id: CODEX_CLIENT_ID, code: poll.data.authorization_code,
+      redirect_uri: `${CODEX_ISSUER}/deviceauth/callback`, code_verifier: poll.data.code_verifier,
+    }).toString(),
+  });
+  if (!ex.ok || !ex.data?.access_token) throw new Error(`OpenAI token exchange failed (${ex.status}). Start Codex sign-in again.`);
+  const claims = jwtClaims(ex.data.id_token);
+  const auth = claims["https://api.openai.com/auth"] || {};
+  const email = claims.email || claims["https://api.openai.com/profile"]?.email || "";
+  const id = crypto.randomUUID();
+  const { count } = await db.from("claude_usage_accounts").select("id", { count: "exact", head: true });
+  const { error } = await db.from("claude_usage_accounts").insert({
+    id, provider: "codex", kind: "oauth", name: String(name || "").trim().slice(0, 80) || email || "Codex account",
+    account_email: email, last_profile: { plan: auth.chatgpt_plan_type || "", account_id: auth.chatgpt_account_id || "" },
+    token_tail: "", sealed_access: await seal(ex.data.access_token, id),
+    sealed_refresh: ex.data.refresh_token ? await seal(ex.data.refresh_token, id + ":r") : null,
+    expires_at: jwtExpiry(ex.data.access_token), sort_order: count ?? 0,
+  });
   if (error) throw new Error(error.message);
   return { id };
+}
+
+async function codexRefreshToken(acc: any): Promise<string> {
+  const r = await codexFetch(`${CODEX_ISSUER}/oauth/token`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ grant_type: "refresh_token", client_id: CODEX_CLIENT_ID, refresh_token: await unseal(acc.sealed_refresh, acc.id + ":r") }),
+  });
+  if (!r.ok || !r.data?.access_token) {
+    const err = new Error(`token refresh ${r.status}`) as Error & { status?: number };
+    err.status = r.status === 400 ? 401 : r.status; throw err;
+  }
+  await db.from("claude_usage_accounts").update({
+    sealed_access: await seal(r.data.access_token, acc.id),
+    sealed_refresh: r.data.refresh_token ? await seal(r.data.refresh_token, acc.id + ":r") : acc.sealed_refresh,
+    expires_at: jwtExpiry(r.data.access_token),
+  }).eq("id", acc.id);
+  return r.data.access_token;
+}
+
+async function codexUsage(acc: any) {
+  const get = (token: string) => codexFetch(CODEX_USAGE_URL, {
+    headers: {
+      authorization: `Bearer ${token}`, "user-agent": "codex-cli", accept: "application/json",
+      ...(acc.last_profile?.account_id ? { "chatgpt-account-id": acc.last_profile.account_id } : {}),
+    },
+  });
+  const stale = acc.sealed_refresh && acc.expires_at && Date.now() >= acc.expires_at - 10 * 60_000;
+  let r = await get(stale ? await codexRefreshToken(acc) : await unseal(acc.sealed_access, acc.id));
+  if (r.status === 401 && acc.sealed_refresh && !stale) r = await get(await codexRefreshToken(acc));
+  if (!r.ok || !r.data) {
+    const err = new Error(`${r.status}: ${r.text.slice(0, 200)}`) as Error & { status?: number };
+    err.status = r.status; throw err;
+  }
+  const windows: unknown[] = [];
+  const add = (key: string, bucket: string, rl: any) => {
+    for (const slot of ["primary", "secondary"]) {
+      const w = rl?.[slot + "_window"];
+      if (!w || typeof w.used_percent !== "number") continue;
+      windows.push({
+        key: `codex:${key}:${slot}`, bucket, slot,
+        minutes: w.limit_window_seconds ? Math.ceil(w.limit_window_seconds / 60) : null,
+        percent: w.used_percent, resets_at: w.reset_at ? new Date(w.reset_at * 1000).toISOString() : null,
+      });
+    }
+  };
+  add("codex", "Codex", r.data.rate_limit);
+  for (const x of Array.isArray(r.data.additional_rate_limits) ? r.data.additional_rate_limits : []) {
+    if (x?.limit_name) add(String(x.limit_name), String(x.limit_name), x.rate_limit);
+  }
+  return { windows, plan: typeof r.data.plan_type === "string" ? r.data.plan_type : "" };
 }
 
 async function refreshAccount(acc: any, force: boolean) {
@@ -188,8 +280,10 @@ async function refreshAccount(acc: any, force: boolean) {
   const upd: Record<string, unknown> = { last_fetched_at: new Date().toISOString() };
   try {
     if (acc.provider === "codex") {
-      upd.last_usage = { codex_windows: (await codexWorker("usage", acc.id)).windows };
+      const u = await codexUsage(acc);
+      upd.last_usage = { codex_windows: u.windows };
       upd.last_error = null;
+      if (u.plan && u.plan !== acc.last_profile?.plan) upd.last_profile = { ...(acc.last_profile || {}), plan: u.plan };
     } else {
       const token = await accessTokenFor(acc);
       upd.last_usage = await getJson(USAGE_URL, token);
@@ -205,7 +299,7 @@ async function refreshAccount(acc: any, force: boolean) {
     const s = (e as any).status;
     upd.last_error = s === 401 || s === 403
       ? "Sign-in expired or revoked. Remove and add this account again."
-      : s === 429 ? "Claude is rate-limiting usage checks right now; showing the last numbers."
+      : s === 429 ? (acc.provider === "codex" ? "OpenAI" : "Claude") + " is rate-limiting usage checks right now; showing the last numbers."
       : (e as Error).message;
   }
   await db.from("claude_usage_accounts").update(upd).eq("id", acc.id);
@@ -257,8 +351,8 @@ Deno.serve(async (req) => {
         cfgCache = null;
         return json({ view_key: nk });
       }
-      case "codex_start": return json(await codexWorker("start"));
-      case "codex_cancel": return json(await codexWorker("cancel", body.id));
+      case "codex_start": return json(await codexStart());
+      case "codex_cancel": return json({ ok: true });
       case "codex_finish": return json(await finishCodex(body.id, body.name));
       case "start": return json(await start());
       case "finish": return json(await finish(body.name, body.code));
@@ -280,9 +374,6 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       case "delete": {
-        const { data, error: lookupError } = await db.from("claude_usage_accounts").select("*").eq("id", body.id).maybeSingle();
-        if (lookupError) throw lookupError;
-        if (data?.provider === "codex") await codexWorker("delete", data.id);
         const { error } = await db.from("claude_usage_accounts").delete().eq("id", body.id);
         if (error) throw error;
         return json({ ok: true });

@@ -1,10 +1,4 @@
+# Only the netlify-deploy folder is published. Security headers live in netlify-deploy/_headers
+# so they apply both to git deploys and to drag-and-drop deploys of that folder.
 [build]
-  publish = "."
-
-[[headers]]
-  for = "/*"
-  [headers.values]
-    X-Frame-Options = "DENY"
-    Referrer-Policy = "no-referrer"
-    X-Content-Type-Options = "nosniff"
-    Content-Security-Policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src https://jxrqisrrjsddmpikzdml.supabase.co; img-src 'self' data:; frame-ancestors 'none'"
+  publish = "netlify-deploy"
