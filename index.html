@@ -1,0 +1,1006 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Account usage</title>
+<style>
+:root {
+  --bg: #f6f3ee; --surface: #fffdf9; --surface-2: #f0ece4; --border: #e3ddd1;
+  --text: #2a2723; --muted: #7a7368; --accent: #c96442; --accent-hover: #b25636; --on-accent: #fff;
+  --ok: #4f8a5b; --warn: #c58a1d; --bad: #c0463a; --track: #e9e4da;
+  --warn-bg: #fbf1dc; --warn-text: #7a5410; --shadow: 0 1px 2px rgba(60,40,20,.05);
+  --seg-1: #c96442; --seg-2: #6f8fae; --seg-3: #8a7bb0; --seg-4: #a39a8a; --seg-5: #7aa38a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1916; --surface: #24211d; --surface-2: #2d2a25; --border: #38342d;
+    --text: #ece7de; --muted: #9b9487; --accent: #d97757; --accent-hover: #e48a6c; --on-accent: #1b1916;
+    --ok: #6fb07c; --warn: #d9a441; --bad: #e0675b; --track: #34312b;
+    --warn-bg: #3a2f18; --warn-text: #e8c987; --shadow: none;
+    --seg-1: #d97757; --seg-2: #7f9fbf; --seg-3: #9c8cc2; --seg-4: #8a8274; --seg-5: #7fb08f;
+  }
+}
+* { box-sizing: border-box; }
+html { color-scheme: light dark; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 24px 20px 64px; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* buttons */
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; line-height: 1.2; min-height: 36px; }
+.btn:hover:not(:disabled) { background: var(--surface-2); }
+.btn:disabled { opacity: .6; cursor: default; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.big { padding: 12px 20px; font-size: 16px; }
+.btn.danger-armed { border-color: var(--bad); color: var(--bad); }
+.btn.small { padding: 4px 10px; min-height: 28px; font-size: 13px; }
+.link { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 13px; }
+.link:hover { color: var(--text); }
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* inputs */
+.field { display: block; width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
+.field:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
+label.lbl { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+
+/* gate */
+#gate { min-height: 80vh; display: grid; place-items: center; padding: 20px; }
+.gate-card { width: 100%; max-width: 340px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 24px; box-shadow: var(--shadow); }
+.gate-card h1 { font-size: 18px; margin: 0 0 4px; }
+.gate-card p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+.gate-card .btn { margin-top: 12px; width: 100%; justify-content: center; }
+#publicBtn { margin-top: 14px; display: block; }
+.err { color: var(--bad); font-size: 13px; margin-top: 10px; min-height: 1em; }
+
+/* header */
+header.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+header.top h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.sub { color: var(--muted); font-size: 13px; }
+.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* sort, customize, drag */
+.sortwrap { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+select.btn { padding-right: 8px; background: var(--surface); color: var(--text); }
+.hint-muted { font-size: 12px; color: var(--muted); }
+.drag-handle { cursor: grab; touch-action: none; margin-left: -6px; margin-top: -2px; padding: 6px 4px; flex: none; }
+.drag-handle:active { cursor: grabbing; }
+.card.dragging { box-shadow: 0 10px 28px rgba(0,0,0,.22); opacity: .9; position: relative; z-index: 2; border-color: var(--accent); }
+.grid.is-dragging { user-select: none; -webkit-user-select: none; }
+.card-title { flex: 1; }
+.opt-list { display: flex; flex-direction: column; gap: 4px; }
+.opt { display: flex; align-items: center; gap: 10px; padding: 8px 4px; cursor: pointer; border-radius: 8px; }
+.opt:hover { background: var(--surface-2); }
+.opt input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+
+/* chips */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); font-size: 13px; max-width: 100%; }
+.chip .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.chip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.chip .pc { font-weight: 600; }
+.chip .tag { font-size: 11px; font-weight: 600; color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent); padding: 1px 8px; border-radius: 999px; }
+.lvl-ok { --c: var(--ok); } .lvl-warn { --c: var(--warn); } .lvl-bad { --c: var(--bad); }
+.chip .dot, .fill { background: var(--c, var(--muted)); }
+.chip .pc { color: var(--c, var(--muted)); }
+
+/* grid and cards */
+.grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+@media (min-width: 720px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 1100px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.card-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.card-title { min-width: 0; }
+.name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.name { font-weight: 650; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon-btn { background: none; border: 0; padding: 4px; border-radius: 6px; color: var(--muted); cursor: pointer; display: inline-flex; }
+.icon-btn:hover { color: var(--text); background: var(--surface-2); }
+.email { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { flex: none; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+.rename-input { padding: 4px 8px; font-weight: 650; font-size: 16px; }
+.warnbox { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 8px 10px; font-size: 13px; overflow-wrap: anywhere; }
+.meters { display: flex; flex-direction: column; gap: 14px; }
+.meter-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 14px; }
+.meter-top .pc { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--c); white-space: nowrap; }
+.track { height: 8px; background: var(--track); border-radius: 999px; overflow: hidden; margin: 6px 0 4px; }
+.fill { height: 100%; border-radius: 999px; transition: width .5s ease; }
+.reset { font-size: 12px; color: var(--muted); min-height: 1em; }
+.limit { color: var(--bad); font-weight: 600; }
+.mtag { font-size: 11px; font-weight: 500; color: var(--muted); background: var(--surface-2); padding: 0 7px; border-radius: 999px; margin-left: 4px; white-space: nowrap; }
+.viewbadge { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); padding: 1px 9px; border-radius: 999px; vertical-align: middle; margin-left: 6px; }
+.limitbanner { background: color-mix(in srgb, var(--bad) 13%, transparent); color: var(--bad); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.bd { display: flex; flex-direction: column; gap: 6px; }
+.bd-title { font-size: 12px; color: var(--muted); }
+.bd-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: var(--track); gap: 1px; }
+.bd-seg { height: 100%; min-width: 2px; }
+.bd-legend { font-size: 12px; color: var(--muted); }
+.bd-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+.chip .until { font-size: 12px; color: var(--muted); }
+.share-row { display: flex; flex-direction: column; gap: 8px; }
+.share-status { font-size: 12px; color: var(--muted); min-height: 1em; }
+.empty-note { color: var(--muted); font-size: 14px; }
+.card-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+
+/* empty state */
+.empty { text-align: center; padding: 64px 20px; background: var(--surface); border: 1px dashed var(--border); border-radius: 12px; }
+.empty h2 { margin: 0 0 6px; font-size: 20px; }
+.empty p { margin: 0 0 20px; color: var(--muted); }
+
+/* dialog */
+dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); padding: 0; width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
+dialog::backdrop { background: rgba(20,15,10,.5); }
+.dlg { padding: 22px; display: flex; flex-direction: column; gap: 18px; }
+.dlg h2 { margin: 0; font-size: 18px; }
+.step { display: flex; flex-direction: column; gap: 6px; }
+.step .hint { font-size: 13px; color: var(--muted); margin: 0; }
+.step a { color: var(--accent); }
+.dlg .note { font-size: 12px; color: var(--muted); margin: 0; }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dlg-err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
+.dlg-busy { color: var(--muted); font-size: 13px; }
+
+/* toast */
+#toasts { position: fixed; left: 12px; right: 12px; bottom: 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; z-index: 50; pointer-events: none; }
+.toast { pointer-events: auto; display: flex; gap: 12px; align-items: center; max-width: 480px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 10px; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+.toast button { background: none; border: 0; color: inherit; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 2px; opacity: .8; }
+
+@media (max-width: 480px) { .wrap { padding: 16px 14px 56px; } header.top h1 { font-size: 20px; } .chip .nm { max-width: 110px; } }
+@media (prefers-reduced-motion: reduce) { .fill { transition: none; } .spin { animation-duration: 2s; } }
+</style>
+</head>
+<body>
+
+<section id="gate" hidden>
+  <form class="gate-card" id="gateForm" autocomplete="off">
+    <h1>Account usage</h1>
+    <p>Enter the dashboard key to continue.</p>
+    <label class="lbl" for="keyInput">Dashboard key</label>
+    <input class="field" id="keyInput" type="password" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+    <button class="btn primary" id="unlockBtn" type="submit">Unlock</button>
+    <div class="err" id="gateErr" role="alert"></div>
+    <button class="link" id="publicBtn" type="button" hidden>View usage without a key</button>
+  </form>
+</section>
+
+<main id="app" class="wrap" hidden>
+  <header class="top">
+    <div>
+      <h1>Account usage<span class="viewbadge" id="viewBadge" hidden>View only</span></h1>
+      <div class="sub" id="subtitle">Not updated yet</div>
+    </div>
+    <div class="actions">
+      <label class="sortwrap" for="sortSel"><span>Sort</span>
+        <select class="btn" id="sortSel" aria-label="Sort accounts">
+          <option value="custom">Custom order</option>
+          <option value="room">Most room now</option>
+          <option value="reset">Soonest reset</option>
+          <option value="name">Name</option>
+        </select>
+      </label>
+      <span class="hint-muted" id="sortHint" hidden>Switch to Custom order to drag</span>
+      <button class="btn" id="custBtn" type="button" hidden>Customize</button>
+      <button class="btn" id="refreshBtn" type="button">Refresh</button>
+      <button class="btn" id="shareBtn" type="button" hidden>Share</button>
+      <button class="btn primary" id="addBtn" type="button" hidden>Add account</button>
+      <button class="link" id="lockBtn" type="button">Lock</button>
+    </div>
+  </header>
+  <div class="chips" id="chips" aria-label="Accounts by availability"></div>
+  <div id="content"></div>
+</main>
+
+<dialog id="addDlg">
+  <div class="dlg">
+    <h2>Add account</h2>
+    <label class="lbl" for="provider">Provider</label>
+    <select class="field" id="provider"><option value="claude">Claude</option><option value="codex">Codex</option></select>
+    <div class="step">
+      <label class="lbl" for="accName">1. Account name (optional)</label>
+      <input class="field" id="accName" type="text" autocomplete="off" maxlength="60" data-1p-ignore data-lpignore="true">
+    </div>
+    <div class="step">
+      <div class="lbl">2. Authorize account</div>
+      <div><button class="btn" id="signBtn" type="button">Sign in with Claude</button></div>
+      <p class="hint" id="signHint">Approve on Claude's page, then copy the code it shows.</p>
+      <p class="hint" id="fallback" hidden><a id="fallbackLink" href="#" target="_blank" rel="noopener noreferrer">Open Claude sign-in</a></p>
+    </div>
+    <div class="step" id="claudeCodeStep">
+      <label class="lbl" for="accCode">3. Paste the code</label>
+      <input class="field" id="accCode" type="text" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="code#state">
+      <p class="hint">You can also paste a <code>claude setup-token</code> token (sk-ant-oat...) instead, but it may not have permission to read usage.</p>
+    </div>
+    <div class="dlg-busy" id="dlgBusy" hidden></div>
+    <div class="dlg-err" id="dlgErr" role="alert"></div>
+    <div class="dlg-actions">
+      <button class="btn" id="cancelBtn" type="button">Cancel</button>
+      <button class="btn primary" id="saveBtn" type="button">Save</button>
+    </div>
+    <p class="note" id="claudeTip">Tip: to add an account that's signed in elsewhere, sign out of claude.ai first or use a private window, so you approve the right account.</p>
+  </div>
+</dialog>
+
+<dialog id="custDlg" aria-labelledby="custTitle">
+  <div class="dlg">
+    <h2 id="custTitle">Customize limits</h2>
+    <p class="note">Checked limits are shown on each card.</p>
+    <div class="opt-list" id="custList"></div>
+    <div class="dlg-actions"><button class="btn primary" id="custDone" type="button">Done</button></div>
+  </div>
+</dialog>
+
+<dialog id="shareDlg" aria-labelledby="shareTitle">
+  <div class="dlg">
+    <h2 id="shareTitle">Share a view-only link</h2>
+    <p class="note">Anyone with this link can see usage, but can't change anything.</p>
+    <div class="share-row">
+      <input class="field" id="shareLink" type="text" readonly spellcheck="false" aria-label="View-only link" data-1p-ignore data-lpignore="true">
+      <div class="share-status" id="shareStatus" role="status"></div>
+    </div>
+    <div class="dlg-actions">
+      <button class="btn" id="shareNew" type="button">Make a new link</button>
+      <button class="btn" id="shareCopy" type="button">Copy link</button>
+      <button class="btn primary" id="shareDone" type="button">Done</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+const API = "https://jxrqisrrjsddmpikzdml.supabase.co/functions/v1/claude-usage";
+const KEY_NAME = "cud_key";
+const SORT_NAME = "cud_sort";
+
+const $ = (id) => document.getElementById(id);
+const state = { key: null, accounts: [], now: null, lastRefresh: 0, loading: false, editingId: null, renderPending: false, armedId: null, armTimer: null, saving: false, prefs: {}, dragging: null, role: null };
+let prefsTimer = null, reorderTimer = null;
+let pollTimer = null, tickTimer = null;
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function lsGet() { try { return localStorage.getItem(KEY_NAME); } catch (e) { return null; } }
+function lsSet(v) { try { localStorage.setItem(KEY_NAME, v); } catch (e) {} }
+function lsDel() { try { localStorage.removeItem(KEY_NAME); } catch (e) {} }
+function sortGet() { try { return localStorage.getItem(SORT_NAME); } catch (e) { return null; } }
+function sortSet(v) { try { localStorage.setItem(SORT_NAME, v); } catch (e) {} }
+function isAdmin() { return state.role === "admin"; }
+function applyRole() {
+  const admin = isAdmin(), viewer = state.role === "viewer";
+  $("custBtn").hidden = !admin; $("addBtn").hidden = !admin; $("shareBtn").hidden = !admin;
+  $("viewBadge").hidden = !viewer;
+  $("lockBtn").textContent = state.key === "" ? "Admin sign in" : viewer ? "Sign out" : "Lock";
+}
+
+class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+
+async function call(action, params, key) {
+  let res;
+  try {
+    res = await fetch(API, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-dashboard-key": (key != null ? key : state.key) || "" },
+      body: JSON.stringify(Object.assign({ action }, params || {}))
+    });
+  } catch (e) {
+    throw new ApiError("Network error: could not reach the server.", 0);
+  }
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    throw new ApiError((data && data.error) || ("Request failed (" + res.status + ")"), res.status);
+  }
+  return data || {};
+}
+
+/* toasts */
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  const span = document.createElement("span");
+  span.textContent = msg;
+  const b = document.createElement("button");
+  b.type = "button"; b.setAttribute("aria-label", "Dismiss"); b.textContent = "×";
+  b.onclick = () => el.remove();
+  el.append(span, b);
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 8000);
+}
+function handleErr(e) {
+  if (e && e.status === 401) { lock("Wrong key"); return; }
+  if (e && e.status === 403) { toast(e.message || "This is a view-only link."); return; }
+  toast(e && e.message ? e.message : "Something went wrong");
+}
+
+/* gate */
+function showGate(msg) {
+  $("app").hidden = true; $("gate").hidden = false;
+  $("gateErr").textContent = msg || "";
+  $("keyInput").value = "";
+  $("publicBtn").hidden = !publicOk;
+  setTimeout(() => $("keyInput").focus(), 0);
+}
+function lock(msg) {
+  lsDel(); state.key = null; state.accounts = []; state.lastRefresh = 0;
+  clearInterval(pollTimer); clearInterval(tickTimer);
+  clearTimeout(prefsTimer); prefsTimer = null; clearTimeout(reorderTimer); reorderTimer = null;
+  state.prefs = {}; state.dragging = null; state.role = null; applyRole();
+  if ($("shareDlg").open) $("shareDlg").close();
+  if ($("custDlg").open) $("custDlg").close();
+  if ($("addDlg").open) $("addDlg").close();
+  showGate(msg);
+}
+$("gateForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const k = $("keyInput").value.trim();
+  if (!k) return;
+  const btn = $("unlockBtn");
+  btn.disabled = true; $("gateErr").textContent = "";
+  try {
+    const r = await call("ping", {}, k);
+    state.role = r && r.role === "viewer" ? "viewer" : "admin";
+    lsSet(k); state.key = k; startApp();
+  } catch (e) {
+    $("gateErr").textContent = e.status === 401 ? "Wrong key" : e.message;
+  } finally { btn.disabled = false; }
+});
+$("lockBtn").onclick = () => lock("");
+let publicOk = false;
+async function enterPublic() {
+  try {
+    const r = await call("ping", {}, "");
+    if (r && r.role === "viewer") { publicOk = true; state.key = ""; state.role = "viewer"; startApp(); return true; }
+  } catch (e) { /* public view is off */ }
+  return false;
+}
+$("publicBtn").onclick = () => { enterPublic(); };
+
+/* time helpers */
+function fmtClock(d, withDay) {
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return withDay ? d.toLocaleDateString([], { weekday: "short" }) + " " + t : t;
+}
+function relText(ms) {
+  const mins = Math.round(ms / 60000);
+  const dd = Math.floor(mins / 1440), hh = Math.floor((mins % 1440) / 60), mm = mins % 60;
+  if (dd > 0) return dd + "d " + hh + "h";
+  if (hh > 0) return hh + "h " + mm + "m";
+  return Math.max(mm, 1) + "m";
+}
+function resetText(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  const ms = d - Date.now();
+  if (ms <= 0) return "Resetting now";
+  return "Resets in " + relText(ms) + " (" + fmtClock(d, ms > 20 * 3600000) + ")";
+}
+function untilText(t) {
+  if (isNaN(t)) return "Limit reached.";
+  const ms = t - Date.now();
+  if (ms <= 0) return "Limit reached. Available again now";
+  return "Limit reached. Available again in " + relText(ms) + " (" + fmtClock(new Date(t), ms > 20 * 3600000) + ")";
+}
+function agoText(iso) {
+  if (!iso) return "Not fetched yet";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 45) return "Updated just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return "Updated " + m + "m ago";
+  const h = Math.floor(m / 60);
+  if (h < 24) return "Updated " + h + "h ago";
+  return "Updated " + Math.floor(h / 24) + "d ago";
+}
+
+/* usage model */
+const LEGACY = {
+  seven_day_opus: ["Weekly · Opus", "opus"],
+  seven_day_sonnet: ["Weekly · Sonnet", "sonnet"],
+  seven_day_oauth_apps: ["Weekly · apps", "apps"],
+  seven_day_cowork: ["Weekly · Cowork", "cowork"]
+};
+const HANDLED_KINDS = ["five_hour", "weekly_all", "weekly_scoped"];
+function humanize(k) {
+  const s = String(k).replace(/_/g, " ").trim();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function isNum(n) { return typeof n === "number" && isFinite(n); }
+function isMeter(v) { return v && typeof v === "object" && isNum(v.utilization); }
+function hiddenSet() { return new Set(Array.isArray(state.prefs.hidden) ? state.prefs.hidden : []); }
+function sortMode() {
+  const ok = (m) => ["custom", "room", "reset", "name"].indexOf(m) >= 0;
+  if (state.role === "viewer") { const l = sortGet(); if (ok(l)) return l; }
+  return ok(state.prefs.sort) ? state.prefs.sort : "custom";
+}
+function limitsOf(u) { return Array.isArray(u.limits) ? u.limits.filter((l) => l && typeof l === "object") : []; }
+function scopeLabel(l) {
+  const s = l.scope;
+  if (!s || typeof s !== "object") return "";
+  if (s.model && typeof s.model === "object" && s.model.display_name) return String(s.model.display_name);
+  if (s.surface && typeof s.surface === "object" && s.surface.display_name) return String(s.surface.display_name);
+  if (typeof s.surface === "string" && s.surface) return s.surface;
+  return "";
+}
+/* every meter this usage object can show, unfiltered. block = counts toward availability */
+function allMeters(usage) {
+  const out = [];
+  if (!usage || typeof usage !== "object") return out;
+  if (Array.isArray(usage.codex_windows)) {
+    return usage.codex_windows.filter(w => isNum(w.percent)).map(w => {
+      const duration = w.minutes === 10080 ? "Weekly" : w.minutes && w.minutes % 60 === 0 ? (w.minutes / 60) + "-hour" : w.minutes ? w.minutes + "-minute" : humanize(w.slot);
+      return { key: w.key, label: w.bucket + " / " + duration, block: true,
+        v: { utilization: w.percent, resets_at: w.resets_at } };
+    });
+  }
+  const lims = limitsOf(usage).filter((l) => isNum(l.percent));
+  const byKind = (k) => lims.find((l) => l.kind === k);
+  const fromLimit = (l, key, label, block) => ({ key, label, v: { utilization: l.percent, resets_at: l.resets_at || null }, crit: l.severity === "critical", block });
+  if (isMeter(usage.five_hour)) out.push({ key: "five_hour", label: "Session (5-hour)", v: usage.five_hour, block: true });
+  else if (byKind("five_hour")) out.push(fromLimit(byKind("five_hour"), "five_hour", "Session (5-hour)", true));
+  else out.push({ key: "five_hour", label: "Session (5-hour)", v: { utilization: 0, resets_at: null }, noSession: true, block: true });
+  if (isMeter(usage.seven_day)) out.push({ key: "seven_day", label: "Weekly · all models", v: usage.seven_day, block: true });
+  else if (byKind("weekly_all")) out.push(fromLimit(byKind("weekly_all"), "seven_day", "Weekly · all models", true));
+  const scopedNames = new Set(), keys = new Set(["five_hour", "seven_day"]);
+  lims.forEach((l) => {
+    if (l.kind !== "weekly_scoped") return;
+    const label = scopeLabel(l) || "Scoped";
+    const key = "scoped:" + label;
+    if (keys.has(key)) return;
+    keys.add(key); scopedNames.add(label.toLowerCase());
+    const m = fromLimit(l, key, "Weekly · " + label, l.is_active !== false);
+    if (l.is_active === false) m.tag = "not in use";
+    out.push(m);
+  });
+  Object.keys(usage).forEach((k) => {
+    if (k === "five_hour" || k === "seven_day" || k === "seven_day_breakdown" || k === "extra_usage") return;
+    if (!isMeter(usage[k])) return;
+    const leg = LEGACY[k];
+    const model = leg ? leg[1] : (k.indexOf("seven_day_") === 0 ? k.slice(10).toLowerCase() : "");
+    if (model && scopedNames.has(model)) return;
+    const label = leg ? leg[0] : (k.indexOf("seven_day_") === 0 ? "Weekly · " + humanize(k.slice(10)) : humanize(k));
+    keys.add(k);
+    out.push({ key: k, label, v: usage[k], block: false });
+  });
+  lims.forEach((l) => {
+    if (HANDLED_KINDS.indexOf(l.kind) >= 0) return;
+    const sl = scopeLabel(l);
+    const label = humanize(l.kind || "limit") + (sl ? " · " + sl : "");
+    const key = "limit:" + (l.kind || "") + ":" + sl;
+    if (keys.has(key)) return;
+    keys.add(key);
+    const m = fromLimit(l, key, label, l.is_active !== false);
+    if (l.is_active === false) m.tag = "not in use";
+    out.push(m);
+  });
+  const x = usage.extra_usage;
+  if (x && typeof x === "object" && x.is_enabled === true) out.push({ key: "extra_usage", label: "Extra usage", v: x, extra: true });
+  return out;
+}
+function buildMeters(usage, showAll) {
+  const out = allMeters(usage);
+  if (showAll) return out;
+  const hid = hiddenSet();
+  return out.filter((m) => !hid.has(m.key));
+}
+function breakdownRows(usage) {
+  const b = usage && usage.seven_day_breakdown;
+  const rows = b && Array.isArray(b.rows) ? b.rows : [];
+  return rows.filter((r) => r && isNum(r.percent) && r.percent > 0)
+    .map((r, i) => ({ label: String(r.display_name || r.key || "Other"), p: r.percent, key: String(r.key || ""), i }))
+    .sort((x, y) => y.p - x.p || x.i - y.i);
+}
+function breakdownHtml(usage) {
+  const rows = breakdownRows(usage);
+  if (!rows.length) return "";
+  const order = ["claude_code", "chat", "cowork", "other"];
+  const col = (r, n) => { const j = order.indexOf(r.key); return "var(--seg-" + (j >= 0 ? j + 1 : 5) + ")"; };
+  const bar = rows.map((r) => '<span class="bd-seg" style="width:' + Math.min(100, r.p) + "%;background:" + col(r) + '"></span>').join("");
+  const legend = rows.map((r) => '<span class="bd-dot" style="background:' + col(r) + '"></span>' + esc(r.label) + " " + esc(fmtPct(r.p))).join(" · ");
+  return '<div class="bd" data-bd><div class="bd-title">Where weekly usage went</div><div class="bd-bar" role="img" aria-label="Where weekly usage went">' + bar + '</div><div class="bd-legend">' + legend + "</div></div>";
+}
+function level(p) { return p >= 80 ? "lvl-bad" : p >= 50 ? "lvl-warn" : "lvl-ok"; }
+function fmtPct(p) { return (Math.round(p * 10) / 10).toString() + "%"; }
+/* availability: how blocked is this account right now */
+function avail(a) {
+  const none = { p: null, limited: false, until: null };
+  const u = a.usage;
+  if (!u || typeof u !== "object") return none;
+  const blk = allMeters(u).filter((m) => m.block);
+  if (!blk.some((m) => !m.noSession)) return none;
+  const p = Math.max.apply(null, blk.map((m) => m.v.utilization));
+  const limited = p >= 100;
+  let until = null;
+  if (limited) {
+    blk.forEach((m) => {
+      if (m.v.utilization < 100 || !m.v.resets_at) return;
+      const t = new Date(m.v.resets_at).getTime();
+      if (!isNaN(t) && (until == null || t > until)) until = t;
+    });
+  }
+  return { p, limited, until };
+}
+function fiveHourReset(a) {
+  const u = a.usage;
+  if (!u || typeof u !== "object") return null;
+  const m = allMeters(u).find((x) => x.key === "five_hour" || x.key === "codex:codex:primary");
+  if (!m || m.noSession || !m.v.resets_at) return null;
+  const t = new Date(m.v.resets_at).getTime();
+  return isNaN(t) ? null : t;
+}
+
+/* rendering */
+function meterHtml(m) {
+  const v = m.v;
+  const hasPct = isNum(v.utilization);
+  const p = hasPct ? v.utilization : 0;
+  const w = Math.max(0, Math.min(100, p));
+  let credits = "";
+  if (m.extra && isNum(v.used_credits) && isNum(v.monthly_limit)) {
+    credits = '<div class="reset num">' + esc(v.used_credits.toLocaleString()) + " of " + esc(v.monthly_limit.toLocaleString()) + " used</div>";
+  }
+  if (m.extra && !hasPct) {
+    return '<div class="meter"><div class="meter-top"><span>' + esc(m.label) + "</span></div>" + (credits || '<div class="reset">Enabled</div>') + "</div>";
+  }
+  const limit = (p >= 100 || m.crit) ? ' <span class="limit">Limit reached</span>' : "";
+  const tag = m.tag ? ' <span class="mtag">' + esc(m.tag) + "</span>" : "";
+  let resetEl = "";
+  if (m.noSession) resetEl = '<div class="reset">No active session</div>';
+  else if (v.resets_at && !m.extra) resetEl = '<div class="reset" data-reset="' + esc(v.resets_at) + '">' + esc(resetText(v.resets_at)) + "</div>";
+  return '<div class="meter ' + level(p) + '" data-mkey="' + esc(m.key) + '"><div class="meter-top"><span>' + esc(m.label) + tag + limit + '</span><span class="pc">' + esc(fmtPct(p)) +
+    '</span></div><div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + esc(w) + '" aria-label="' + esc(m.label) + '"><div class="fill" style="width:' + w + '%"></div></div>' + credits + resetEl + "</div>";
+}
+const PENCIL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+
+const DRAG_BTN = '<button class="icon-btn drag-handle" type="button" data-drag="{id}" aria-label="Drag to reorder"><svg width="14" height="18" viewBox="6 3 12 18" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg></button>';
+function resetTs(a) {
+  const v = avail(a);
+  if (v.limited && v.until != null) return v.until;
+  return fiveHourReset(a);
+}
+function sortedAccounts() {
+  const mode = sortMode();
+  const rows = state.accounts.map((a, i) => ({ a, i }));
+  if (mode === "custom") return rows.map((r) => r.a);
+  const nullLast = (x, y) => (x == null) - (y == null) || (x == null ? 0 : x - y);
+  rows.sort((x, y) => {
+    let c = 0;
+    if (mode === "room") c = nullLast(avail(x.a).p, avail(y.a).p);
+    else if (mode === "reset") c = nullLast(resetTs(x.a), resetTs(y.a));
+    else c = String(x.a.name || "").toLowerCase().localeCompare(String(y.a.name || "").toLowerCase());
+    return c || x.i - y.i;
+  });
+  return rows.map((r) => r.a);
+}
+function cardHtml(a) {
+  const admin = isAdmin();
+  const meters = buildMeters(a.usage).map(meterHtml).join("");
+  const bd = hiddenSet().has("breakdown") ? "" : breakdownHtml(a.usage);
+  let body;
+  if (meters || bd) body = (meters ? '<div class="meters">' + meters + "</div>" : "") + bd;
+  else if (buildMeters(a.usage, true).length || breakdownRows(a.usage).length) body = '<div class="empty-note">All limits hidden</div>';
+  else if ((!a.usage || a.provider === "codex") && !a.error) body = '<div class="empty-note">No usage data yet</div>';
+  else body = "";
+  const editing = state.editingId === a.id;
+  const nameHtml = editing
+    ? '<input class="field rename-input" data-rename="' + esc(a.id) + '" value="' + esc(a.name) + '" maxlength="60" aria-label="Account name" autocomplete="off" data-1p-ignore data-lpignore="true">'
+    : '<span class="name" title="' + esc(a.name) + '">' + esc(a.name || "Unnamed account") + "</span>" +
+      (admin ? '<button class="icon-btn" type="button" data-act="rename" data-id="' + esc(a.id) + '" aria-label="Rename account">' + PENCIL + "</button>" : "");
+  const armed = state.armedId === a.id;
+  const av = avail(a);
+  let banner = "";
+  if (av.limited) {
+    banner = av.until != null
+      ? '<div class="limitbanner" data-until="' + esc(new Date(av.until).toISOString()) + '">' + esc(untilText(av.until)) + "</div>"
+      : '<div class="limitbanner">Limit reached.</div>';
+  }
+  return '<article class="card" data-card="' + esc(a.id) + '"><div class="card-head">' + (admin && sortMode() === "custom" ? DRAG_BTN.replace("{id}", esc(a.id)) : "") + '<div class="card-title"><div class="name-row">' + nameHtml + "</div>" +
+    (a.email ? '<div class="email" title="' + esc(a.email) + '">' + esc(a.email) + "</div>" : "") + "</div>" +
+    (a.plan ? '<span class="badge">' + esc(a.plan) + "</span>" : "") + "</div>" +
+    banner + (a.error ? '<div class="warnbox">' + esc(a.error) + "</div>" : "") + body +
+    '<div class="card-foot"><span data-ago="' + esc(a.fetched_at || "") + '">' + esc(agoText(a.fetched_at)) + "</span>" +
+    (admin ? '<button class="btn small' + (armed ? " danger-armed" : "") + '" type="button" data-act="remove" data-id="' + esc(a.id) + '">' + (armed ? "Click again to remove" : "Remove") + "</button>" : "") + "</div></article>";
+}
+function chipsHtml(list) {
+  const rows = list.map((a, i) => ({ a, i, v: avail(a) }));
+  rows.sort((x, y) => (x.v.p == null) - (y.v.p == null) || (x.v.p || 0) - (y.v.p || 0) || x.i - y.i);
+  const withData = rows.filter((r) => r.v.p != null).length;
+  return rows.map((r, i) => {
+    const p = r.v.p;
+    const best = i === 0 && p != null && p < 100 && withData >= 2;
+    let until = "";
+    if (r.v.limited) until = '<span class="until">' + (r.v.until != null ? "Limited until " + esc(fmtClock(new Date(r.v.until), r.v.until - Date.now() > 20 * 3600000)) : "Limited") + "</span>";
+    return '<span class="chip ' + (p == null ? "" : level(p)) + '"><span class="dot"></span><span class="nm">' + esc(r.a.name || "Unnamed account") + '</span><span class="pc num">' +
+      (p == null ? "n/a" : esc(fmtPct(p))) + "</span>" + until + (best ? '<span class="tag">Most room</span>' : "") + "</span>";
+  }).join("");
+}
+function render() {
+  if (state.editingId || state.dragging) { state.renderPending = true; return; }
+  state.renderPending = false;
+  const list = state.accounts;
+  const mode = sortMode();
+  applyRole();
+  $("sortSel").value = mode;
+  $("sortHint").hidden = mode === "custom" || !isAdmin();
+  $("chips").innerHTML = list.length ? chipsHtml(list) : "";
+  $("chips").hidden = !list.length;
+  if (!list.length) {
+    if (!state.lastRefresh) $("content").innerHTML = "";
+    else if (isAdmin()) $("content").innerHTML = '<div class="empty"><h2>No accounts yet</h2><p>Connect a Claude or Codex account to see its usage limits.</p><button class="btn primary big" type="button" data-act="add">Add your first account</button></div>';
+    else $("content").innerHTML = '<div class="empty"><h2>No accounts to show yet.</h2></div>';
+  } else {
+    $("content").innerHTML = '<div class="grid">' + sortedAccounts().map(cardHtml).join("") + "</div>";
+  }
+  $("subtitle").textContent = state.lastRefresh ? "Last updated " + fmtClock(new Date(state.lastRefresh)) : "Not updated yet";
+}
+function tick() {
+  document.querySelectorAll("[data-reset]").forEach((el) => { el.textContent = resetText(el.getAttribute("data-reset")); });
+  document.querySelectorAll("[data-until]").forEach((el) => { el.textContent = untilText(new Date(el.getAttribute("data-until")).getTime()); });
+  document.querySelectorAll("[data-ago]").forEach((el) => { el.textContent = agoText(el.getAttribute("data-ago") || null); });
+}
+
+/* loading */
+async function load(force) {
+  if (state.loading || state.key == null) return;
+  state.loading = true;
+  const rb = $("refreshBtn");
+  rb.disabled = true; rb.innerHTML = '<span class="spin"></span> Refreshing…';
+  try {
+    const data = await call("list", force ? { force: true } : {});
+    state.accounts = Array.isArray(data.accounts) ? data.accounts : [];
+    state.now = data.now || null;
+    if (data.role === "admin" || data.role === "viewer") state.role = data.role;
+    if (prefsTimer == null) state.prefs = data.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs) ? data.prefs : {};
+    state.lastRefresh = Date.now();
+    render();
+  } catch (e) { handleErr(e); }
+  finally {
+    state.loading = false; rb.disabled = false; rb.textContent = "Refresh";
+  }
+}
+function startApp() {
+  $("gate").hidden = true; $("app").hidden = false;
+  render();
+  load(false);
+  clearInterval(pollTimer); clearInterval(tickTimer);
+  pollTimer = setInterval(() => { if (document.visibilityState === "visible") load(false); }, 120000);
+  tickTimer = setInterval(tick, 30000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.key != null) {
+    tick();
+    if (Date.now() - state.lastRefresh > 60000) load(false);
+  }
+});
+$("refreshBtn").onclick = () => load(true);
+
+/* card actions (delegated) */
+function disarm() { clearTimeout(state.armTimer); state.armedId = null; }
+$("content").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-act]");
+  if (!btn) return;
+  const act = btn.dataset.act, id = btn.dataset.id;
+  if (act === "add") return openAdd();
+  if (act === "rename") {
+    state.editingId = id; state.renderPending = false;
+    const a = state.accounts.find((x) => x.id === id);
+    const card = btn.closest("[data-card]");
+    const row = card.querySelector(".name-row");
+    row.innerHTML = '<input class="field rename-input" value="' + esc(a ? a.name : "") + '" maxlength="60" aria-label="Account name" autocomplete="off" data-1p-ignore data-lpignore="true">';
+    const inp = row.querySelector("input");
+    inp.focus(); inp.select();
+    let done = false;
+    const finish = async (save) => {
+      if (done) return; done = true;
+      const val = inp.value.trim();
+      state.editingId = null;
+      if (save && a && val && val !== a.name) {
+        try { await call("rename", { id, name: val }); a.name = val; } catch (e) { handleErr(e); }
+      }
+      render();
+    };
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    inp.addEventListener("blur", () => finish(false));
+    return;
+  }
+  if (act === "remove") {
+    if (state.armedId !== id) {
+      disarm(); state.armedId = id;
+      btn.textContent = "Click again to remove"; btn.classList.add("danger-armed");
+      state.armTimer = setTimeout(() => { state.armedId = null; if (btn.isConnected) { btn.textContent = "Remove"; btn.classList.remove("danger-armed"); } }, 4000);
+      return;
+    }
+    disarm(); btn.disabled = true;
+    try {
+      await call("delete", { id });
+      state.accounts = state.accounts.filter((x) => x.id !== id);
+      render();
+    } catch (e) { btn.disabled = false; btn.textContent = "Remove"; btn.classList.remove("danger-armed"); handleErr(e); }
+  }
+});
+
+/* prefs */
+async function savePrefsNow() {
+  clearTimeout(prefsTimer); prefsTimer = null;
+  if (!isAdmin()) return;
+  try { await call("set_prefs", { prefs: Object.assign({}, state.prefs) }); } catch (e) { handleErr(e); }
+}
+function savePrefsSoon(ms) {
+  clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(savePrefsNow, ms);
+}
+$("sortSel").addEventListener("change", () => {
+  if (state.role === "viewer") { sortSet($("sortSel").value); render(); return; }
+  state.prefs.sort = $("sortSel").value;
+  render();
+  savePrefsNow();
+});
+
+/* customize limits */
+function limitOptions() {
+  const opts = [["five_hour", "Session (5-hour)"], ["seven_day", "Weekly · all models"]];
+  const seen = new Set(opts.map((o) => o[0]));
+  const add = (k, l) => { if (!seen.has(k)) { seen.add(k); opts.push([k, l]); } };
+  state.accounts.forEach((a) => allMeters(a.usage).forEach((m) => { if (m.key !== "extra_usage") add(m.key, m.label); }));
+  const hiddenLabel = (k) => k.indexOf("scoped:") === 0 ? "Weekly · " + k.slice(7) : k.indexOf("limit:") === 0 ? humanize(k.split(":")[1]) + (k.split(":")[2] ? " · " + k.split(":").slice(2).join(":") : "") : humanize(k);
+  hiddenSet().forEach((k) => { if (k !== "extra_usage" && k !== "breakdown") add(k, hiddenLabel(k)); });
+  opts.push(["extra_usage", "Extra usage"], ["breakdown", "Where weekly usage went"]);
+  return opts;
+}
+function openCustomize() {
+  if (!isAdmin()) return;
+  const hid = hiddenSet();
+  $("custList").innerHTML = limitOptions().map(([k, l]) =>
+    '<label class="opt"><input type="checkbox" data-key="' + esc(k) + '"' + (hid.has(k) ? "" : " checked") + "><span>" + esc(l) + "</span></label>").join("");
+  $("custDlg").showModal();
+}
+$("custBtn").onclick = openCustomize;
+$("custDone").onclick = () => $("custDlg").close();
+$("custList").addEventListener("change", (ev) => {
+  const cb = ev.target.closest("input[data-key]");
+  if (!cb) return;
+  const hid = hiddenSet();
+  if (cb.checked) hid.delete(cb.dataset.key); else hid.add(cb.dataset.key);
+  state.prefs.hidden = Array.from(hid);
+  render();
+  savePrefsSoon(400);
+});
+
+/* drag to reorder */
+function cardIds(grid) { return Array.from(grid.querySelectorAll(":scope > [data-card]")).map((c) => c.getAttribute("data-card")); }
+function applyOrder(ids) {
+  const byId = new Map(state.accounts.map((a) => [a.id, a]));
+  const next = [];
+  ids.forEach((id) => { if (byId.has(id)) { next.push(byId.get(id)); byId.delete(id); } });
+  byId.forEach((a) => next.push(a));
+  state.accounts = next;
+}
+async function saveOrder() {
+  reorderTimer = null;
+  try { await call("reorder", { ids: state.accounts.map((a) => a.id) }); }
+  catch (e) { state.dragging = null; handleErr(e); load(false); return; }
+  state.dragging = null;
+  if (state.renderPending) render();
+}
+function finishDrag(startIds, grid) {
+  applyOrder(cardIds(grid));
+  const ids = state.accounts.map((a) => a.id);
+  if (ids.join("|") === startIds.join("|")) { state.dragging = null; if (state.renderPending) render(); return; }
+  clearTimeout(reorderTimer); saveOrder();
+}
+$("content").addEventListener("pointerdown", (ev) => {
+  const h = ev.target.closest("[data-drag]");
+  if (!h || ev.button > 0 || state.dragging || state.editingId) return;
+  const card = h.closest(".card"), grid = card.parentNode;
+  ev.preventDefault();
+  h.setPointerCapture(ev.pointerId);
+  h.focus();
+  state.dragging = h.dataset.drag;
+  const startIds = cardIds(grid);
+  card.classList.add("dragging"); grid.classList.add("is-dragging");
+  const pid = ev.pointerId;
+  const move = (e) => {
+    if (e.pointerId !== pid) return;
+    const others = Array.from(grid.querySelectorAll(":scope > [data-card]")).filter((c) => c !== card);
+    let before = null;
+    for (const o of others) {
+      const r = o.getBoundingClientRect();
+      if (e.clientY < r.top || (e.clientY <= r.bottom && e.clientX < r.left + r.width / 2)) { before = o; break; }
+    }
+    if (card.nextElementSibling !== before) grid.insertBefore(card, before);
+  };
+  const end = (e) => {
+    if (e && e.pointerId !== pid) return;
+    document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", end); document.removeEventListener("pointercancel", end);
+    card.classList.remove("dragging"); grid.classList.remove("is-dragging");
+    finishDrag(startIds, grid);
+  };
+  /* listeners live on document: moving the card in the DOM drops pointer capture */
+  document.addEventListener("pointermove", move); document.addEventListener("pointerup", end); document.addEventListener("pointercancel", end);
+});
+$("content").addEventListener("keydown", (ev) => {
+  const h = ev.target.closest("[data-drag]");
+  if (!h) return;
+  const back = ev.key === "ArrowUp" || ev.key === "ArrowLeft", fwd = ev.key === "ArrowDown" || ev.key === "ArrowRight";
+  if (!back && !fwd) return;
+  ev.preventDefault();
+  const card = h.closest(".card"), grid = card.parentNode;
+  if (back && card.previousElementSibling) grid.insertBefore(card, card.previousElementSibling);
+  else if (fwd && card.nextElementSibling) grid.insertBefore(card.nextElementSibling, card);
+  else return;
+  state.dragging = h.dataset.drag;
+  applyOrder(cardIds(grid));
+  h.focus();
+  clearTimeout(reorderTimer);
+  reorderTimer = setTimeout(saveOrder, 600);
+});
+
+/* add account dialog */
+let codexAttempt = null;
+let signGeneration = 0;
+function resetProvider() {
+  signGeneration++;
+  if (codexAttempt) call("codex_cancel", { id: codexAttempt }).catch(() => {});
+  codexAttempt = null;
+  const codex = $("provider").value === "codex";
+  $("claudeTip").hidden = $("claudeCodeStep").hidden = codex;
+  $("signBtn").textContent = codex ? "Sign in with ChatGPT" : "Sign in with Claude";
+  $("signHint").textContent = codex ? "Get a device code, approve it on OpenAI, then click Save." : "Approve on Claude's page, then copy the code it shows.";
+  $("fallbackLink").textContent = codex ? "Open OpenAI device sign-in" : "Open Claude sign-in";
+  $("fallback").hidden = true;
+  $("dlgErr").textContent = "";
+}
+$("provider").onchange = resetProvider;
+$("addDlg").addEventListener("close", resetProvider);
+function openAdd() {
+  $("provider").value = "claude";
+  resetProvider();
+  $("accName").value = ""; $("accCode").value = "";
+  $("dlgErr").textContent = ""; $("dlgBusy").hidden = true; $("fallback").hidden = true;
+  $("addDlg").showModal();
+}
+$("addBtn").onclick = openAdd;
+$("cancelBtn").onclick = () => { if (!state.saving) $("addDlg").close(); };
+$("addDlg").addEventListener("cancel", (e) => { if (state.saving) e.preventDefault(); });
+
+$("signBtn").onclick = async () => {
+  resetProvider();
+  const generation = signGeneration;
+  const codex = $("provider").value === "codex";
+  const tab = codex ? null : window.open("", "_blank");
+  $("dlgErr").textContent = "";
+  const btn = $("signBtn");
+  btn.disabled = true;
+  try {
+    const r = await call(codex ? "codex_start" : "start", {});
+    if (generation !== signGeneration || !$("addDlg").open) {
+      if (codex) call("codex_cancel", { id: r.id }).catch(() => {});
+      if (tab) tab.close();
+      return;
+    }
+    if (codex) {
+      codexAttempt = r.id;
+      $("signHint").textContent = "Enter " + r.code + " on OpenAI's sign-in page. After approval, return here and click Save.";
+    }
+    if (!r.url) throw new Error("No sign-in URL returned");
+    $("fallbackLink").href = r.url; $("fallback").hidden = false;
+    if (tab) tab.location.href = r.url;
+  } catch (e) {
+    if (tab) tab.close();
+    if (e.status === 401) { lock("Wrong key"); return; }
+    $("dlgErr").textContent = e.message;
+  } finally { btn.disabled = false; }
+};
+
+async function save() {
+  if (state.saving) return;
+  const code = $("accCode").value.trim();
+  const codex = $("provider").value === "codex";
+  if (codex && !codexAttempt) { $("dlgErr").textContent = "Start Codex sign-in first."; return; }
+  if (!codex && !code) { $("dlgErr").textContent = "Paste the code from Claude first."; return; }
+  state.saving = true;
+  $("saveBtn").disabled = true; $("cancelBtn").disabled = true;
+  $("dlgErr").textContent = "";
+  $("dlgBusy").hidden = false; $("dlgBusy").textContent = "Signing in… this can take up to a minute";
+  try {
+    $("provider").disabled = $("signBtn").disabled = true;
+    const name = $("accName").value.trim();
+    if (codex) await call("codex_finish", { name, id: codexAttempt });
+    else await call("finish", { name, code });
+    codexAttempt = null;
+    $("accName").value = ""; $("accCode").value = "";
+    $("addDlg").close();
+    state.saving = false;
+    load(true);
+  } catch (e) {
+    if (e.status === 401) { state.saving = false; lock("Wrong key"); return; }
+    $("dlgErr").textContent = e.message;
+  } finally {
+    state.saving = false;
+    $("provider").disabled = $("signBtn").disabled = false;
+    $("saveBtn").disabled = false; $("cancelBtn").disabled = false; $("dlgBusy").hidden = true;
+  }
+}
+$("saveBtn").onclick = save;
+$("accCode").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!state.saving) save(); } });
+
+/* share (admin) */
+let shareTimer = null, shareArmed = false;
+function shareUrl(k) { return location.origin + location.pathname + "#view=" + k; }
+function disarmShare() { clearTimeout(shareTimer); shareArmed = false; $("shareNew").textContent = "Make a new link"; $("shareNew").classList.remove("danger-armed"); }
+$("shareBtn").onclick = async () => {
+  if (!isAdmin()) return;
+  disarmShare();
+  $("shareLink").value = ""; $("shareStatus").textContent = "Loading…";
+  $("shareCopy").disabled = true; $("shareNew").disabled = true;
+  $("shareDlg").showModal();
+  try {
+    const r = await call("get_view_key", {});
+    if (!r.view_key) throw new Error("No link returned");
+    $("shareLink").value = shareUrl(r.view_key); $("shareStatus").textContent = "";
+    $("shareCopy").disabled = false; $("shareNew").disabled = false;
+  } catch (e) {
+    $("shareStatus").textContent = "";
+    if ($("shareDlg").open) $("shareDlg").close();
+    handleErr(e);
+  }
+};
+$("shareCopy").onclick = () => {
+  const inp = $("shareLink");
+  const fallback = () => { inp.focus(); inp.select(); $("shareStatus").textContent = "Press Ctrl+C / Cmd+C to copy"; };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(inp.value).then(() => { $("shareStatus").textContent = "Link copied"; }, fallback);
+  } else fallback();
+};
+$("shareNew").onclick = async () => {
+  if (!shareArmed) {
+    shareArmed = true;
+    $("shareNew").textContent = "Click again: the old link will stop working"; $("shareNew").classList.add("danger-armed");
+    shareTimer = setTimeout(disarmShare, 5000);
+    return;
+  }
+  disarmShare();
+  $("shareNew").disabled = true; $("shareStatus").textContent = "Making a new link…";
+  try {
+    const r = await call("rotate_view_key", {});
+    if (!r.view_key) throw new Error("No link returned");
+    $("shareLink").value = shareUrl(r.view_key); $("shareStatus").textContent = "New link ready. The old one stops working within about a minute.";
+  } catch (e) { $("shareStatus").textContent = ""; handleErr(e); }
+  finally { $("shareNew").disabled = false; }
+};
+$("shareDone").onclick = () => $("shareDlg").close();
+$("shareDlg").addEventListener("close", disarmShare);
+
+/* boot */
+(async function init() {
+  applyRole();
+  let k = lsGet();
+  const m = /^#(?:view|key)=([0-9a-fA-F]+)$/.exec(location.hash || "");
+  if (m) {
+    k = m[1]; lsSet(k);
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+  }
+  if (!k) { if (!(await enterPublic())) showGate(""); return; }
+  state.key = k;
+  if (m) {
+    try {
+      const r = await call("ping", {}, k);
+      state.role = r && r.role === "viewer" ? "viewer" : "admin";
+    } catch (e) {
+      if (e.status === 401) { lock("Wrong key"); return; }
+      state.key = null; showGate(e.message); return;
+    }
+  }
+  startApp();
+})();
+</script>
+</body>
+</html>
