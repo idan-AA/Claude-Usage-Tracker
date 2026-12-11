@@ -16,23 +16,30 @@ If OpenAI refuses the code, turn on device code sign-in under ChatGPT Settings >
 
 ## When a sign-in expires
 
-If a refresh token dies (for example `invalid_grant: Refresh token expired`), the card shows **Sign-in expired** with a **Reconnect** button. Clicking it opens the provider's sign-in right away. For Claude you approve and paste the code once. For Codex you enter the code shown, and the dialog finishes by itself. The fresh sign-in goes onto the same account, so its name, position and history are kept. If you sign in as a different account by mistake, it refuses rather than mixing two accounts' history.
+Every card has a **Reconnect** button in its footer (admins only). When a sign-in has died (for example `invalid_grant: Refresh token expired`), the card also shows "Sign-in expired" with a Reconnect button at the top. Reconnect opens the provider's sign-in right away. For Claude you approve and paste the code once. For Codex you enter the code shown, and the dialog finishes by itself. The fresh sign-in goes onto the same account, so its name, position and history are kept. If you sign in as a different account by mistake, it refuses rather than mixing two accounts' history.
 
-Two things make this rarer: the scheduled check (below) uses each sign-in every 10 minutes, so tokens are refreshed regularly instead of sitting unused, and a refresh that loses a race with a parallel request reuses the token the other request just saved instead of failing.
+If the page is newer than the deployed function or database script, a banner at the top says which one to redeploy, and Reconnect stays hidden until then (an older function would add a duplicate account instead of reconnecting).
 
-## Usage history
+The scheduled check (below) uses each sign-in every 5 minutes, so tokens are refreshed regularly instead of sitting unused, and a refresh that loses a race with a parallel request reuses the token the other request just saved.
 
-Every 10 minutes a `pg_cron` job asks the function to check every account and writes a snapshot to `claude_usage_history` (also while the dashboard is open, at most one row per account per ~10 minutes). The **History** button shows, for a chosen range:
+## Insights (usage history)
 
-- the average share of the weekly limit each account used (finished weeks), and how many accounts' worth of weekly capacity the company used in an average week
-- per account: average and highest week, this week so far, 5-hour sessions, how often limits were hit
-- per week: accounts active and capacity used
+Every 5 minutes a `pg_cron` job asks the function to check every account and writes a snapshot to `claude_usage_history`: every limit's %, when it resets, the Claude Code / chat / Cowork split, model limits, and extra-usage credits. Rows where nothing changed are written every 30 minutes instead, and the raw usage response is kept once an hour, to save space.
 
-**Download CSV** gives one row per account per limit window with the peak % seen in it. For your own SQL, use the views `claude_usage_windows` (one row per window, `peak_percent`) and `claude_usage_history_meters` (one row per limit per snapshot). Removing an account keeps its history.
+The **Insights** button turns this into, for any range and for all accounts, one team or one account:
+
+- plain-language findings: accounts that need more room or are underused, what to rebalance, busiest hours, unused spend
+- capacity used, hours blocked by limits, limits hit, active hours, each compared with the previous period
+- with monthly prices entered under **Costs & teams**: cost for the period, cost per weekly limit used, and spend on unused capacity
+- usage and blocked hours per day, and a weekday by hour map of when the team works
+- per account: share of usage, average and peak week, blocked hours, limits hit, sessions, how far into a session the 5-hour limit is hit, cost, trend and a suggestion
+- where usage goes by product, model and app limits, a week-by-week table, and every stretch an account was blocked
+
+**Export CSV** downloads the account summary, daily usage, usage by weekday and hour, every limit window, or every blocked stretch. Usage is measured in points: percentage points of a limit, so 100 weekly points is one account's whole weekly limit. For your own SQL, call `claude_usage_report(since, until, time_zone)` or use the views `claude_usage_windows` and `claude_usage_history_meters`. Removing an account keeps its history. View-only links can open Insights but never see costs.
 
 ## Deploying
 
-1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor. It is the full schema: it creates the tables and history views, schedules the 10-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
+1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor. It is the full schema: it creates the tables and history views, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.
 3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html` and `_headers` (security headers).
 

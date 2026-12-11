@@ -10,6 +10,8 @@ const SCOPE = "user:inference user:profile user:sessions:claude_code user:mcp_se
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
+// Bump when the page needs something new from this function; the page warns when they don't match.
+const VERSION = 2;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -340,9 +342,13 @@ async function codexUsage(acc: any) {
   return { windows, plan: typeof r.data.plan_type === "string" ? r.data.plan_type : "" };
 }
 
-// Usage history: one row per account at most every SNAPSHOT_MS, with each limit flattened to
-// { key, label, kind, percent, resets_at }. kind is session (5-hour), weekly (the main weekly limit), extra or other.
-const SNAPSHOT_MS = 9 * 60_000;
+// Usage history: one row per account per check (every 5 minutes from pg_cron), with each limit flattened to
+// { key, label, kind, percent, resets_at }. kind is session (5-hour), weekly (the main weekly limit),
+// surface (where weekly usage went: Claude Code, chat, ...), extra (paid extra usage) or other (model or app limits).
+// When nothing changed since the last row, a new row is only written every IDLE_SNAPSHOT_MS, to save space.
+const SNAPSHOT_MS = 4 * 60_000;
+const IDLE_SNAPSHOT_MS = 30 * 60_000;
+const RAW_EVERY_MS = 60 * 60_000;
 const isNum = (n: unknown): n is number => typeof n === "number" && isFinite(n);
 const humanize = (k: string) => { const s = k.replace(/_/g, " ").trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
 function meterRows(usage: any) {
@@ -380,6 +386,10 @@ function meterRows(usage: any) {
     else if (l.kind === "weekly_scoped") push("scoped:" + (sl || "Scoped"), "Weekly / " + (sl || "Scoped"), "other", l.percent, l.resets_at);
     else push(`limit:${l.kind || ""}:${sl}`, humanize(String(l.kind || "limit")) + (sl ? " / " + sl : ""), "other", l.percent, l.resets_at);
   }
+  const bd = usage.seven_day_breakdown;
+  for (const r of bd && Array.isArray(bd.rows) ? bd.rows : []) {
+    if (r && isNum(r.percent)) push("surface:" + String(r.key || r.display_name || "other"), String(r.display_name || humanize(String(r.key || "Other"))), "surface", r.percent, usage.seven_day?.resets_at);
+  }
   const x = usage.extra_usage;
   if (x && typeof x === "object" && x.is_enabled === true) {
     push("extra_usage", "Extra usage", "extra", x.utilization, null, {
@@ -390,14 +400,21 @@ function meterRows(usage: any) {
 }
 async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unknown>) {
   const last = acc.last_snapshot_at ? new Date(acc.last_snapshot_at).getTime() : 0;
-  if (Date.now() - last < SNAPSHOT_MS) return;
+  const since = Date.now() - last;
+  if (since < SNAPSHOT_MS) return;
   const meters = meterRows(usage);
   if (!meters.length) return;
+  const sig = JSON.stringify(meters.map((m) => [m.key, m.percent, m.resets_at, m.used_credits ?? null]));
+  if (sig === acc.last_snapshot_sig && since < IDLE_SNAPSHOT_MS) return;
+  const rawDue = !acc.last_raw_at || Date.now() - new Date(acc.last_raw_at).getTime() >= RAW_EVERY_MS;
   const { error } = await db.from("claude_usage_history").insert({
     account_id: acc.id, provider: acc.provider || "claude", account_name: acc.name || "", account_email: acc.account_email || "",
-    meters, usage,
+    plan: publicView(acc).plan || "", meters, usage: rawDue ? usage : null,
   });
-  if (!error) upd.last_snapshot_at = new Date().toISOString();
+  if (error) { console.error("history insert failed", error.message); return; }
+  const now = new Date().toISOString();
+  upd.last_snapshot_at = now; upd.last_snapshot_sig = sig;
+  if (rawDue) upd.last_raw_at = now;
 }
 
 async function refreshAccount(acc: any, force: boolean) {
@@ -433,7 +450,13 @@ async function refreshAccount(acc: any, force: boolean) {
       : s === 429 ? (acc.provider === "codex" ? "OpenAI" : "Claude") + " is rate-limiting usage checks right now; showing the last numbers."
       : (e as Error).message;
   }
-  await db.from("claude_usage_accounts").update(upd).eq("id", acc.id);
+  const { error } = await db.from("claude_usage_accounts").update(upd).eq("id", acc.id);
+  if (error) {
+    // Database script not re-run yet: save the usage anyway, without the newer columns.
+    const base: Record<string, unknown> = {};
+    for (const k of ["last_fetched_at", "last_usage", "last_profile", "last_error", "account_email"]) if (k in upd) base[k] = upd[k];
+    await db.from("claude_usage_accounts").update(base).eq("id", acc.id);
+  }
   return { ...acc, ...upd };
 }
 
@@ -448,6 +471,7 @@ function publicView(a: any, role = "admin") {
     id: a.id, name: a.name, email: role === "admin" ? a.account_email : "", kind: a.kind, tail: role === "admin" ? a.token_tail : "",
     provider: a.provider || "claude", plan: a.provider === "codex" ? ["Codex", p.plan].filter(Boolean).join(" / ") : plan, tier: org.rate_limit_tier || "",
     usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
+    team: a.team || "", monthly_cost: role !== "admin" || a.monthly_cost == null ? null : Number(a.monthly_cost),
   };
 }
 
@@ -456,24 +480,42 @@ async function list(force: boolean, role = "admin") {
   if (error) throw new Error(error.message);
   const out = await Promise.all((data || []).map((a) => refreshAccount(a, force).catch((e) => ({ ...a, last_error: String(e?.message || e) }))));
   const { data: c } = await db.from("claude_usage_config").select("prefs").eq("id", 1).single();
-  return { accounts: out.map((a) => publicView(a, role)), role, now: new Date().toISOString(), prefs: c?.prefs ?? {} };
+  return { accounts: out.map((a) => publicView(a, role)), role, now: new Date().toISOString(), prefs: c?.prefs ?? {}, version: VERSION, setup: await setupState() };
 }
 
-// Usage history for the History view: one row per account per limit window, with the peak seen in it.
-async function history(daysIn: unknown) {
+// What the database script has created, so the page can say exactly what is missing.
+let setupCache: { v: Record<string, boolean>; at: number } | null = null;
+async function setupState() {
+  if (setupCache && Date.now() - setupCache.at < 60_000) return setupCache.v;
+  const a = await db.from("claude_usage_accounts").select("needs_reauth, last_snapshot_sig, team, monthly_cost").limit(1);
+  const h = await db.from("claude_usage_history").select("id").limit(1);
+  const r = await db.rpc("claude_usage_report", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_tz: "UTC" });
+  const v = { reconnect: !a.error, history: !h.error, report: !r.error };
+  setupCache = { v, at: Date.now() };
+  return v;
+}
+
+// Insights: everything the History view needs for a time range, computed in the database
+// (claude_usage_report), plus the same totals for the range just before it, for trends.
+async function validTz(tz: unknown) {
+  const t = String(tz || "UTC").slice(0, 64);
+  try { new Intl.DateTimeFormat("en-US", { timeZone: t }); return t; } catch { return "UTC"; }
+}
+async function history(daysIn: unknown, tzIn: unknown, role = "admin") {
   const days = Math.min(400, Math.max(1, Math.floor(Number(daysIn) || 30)));
-  const since = new Date(Date.now() - days * 86_400_000).toISOString();
-  const windows: unknown[] = [];
-  for (let from = 0; from < 100_000; from += 1000) {
-    const { data, error } = await db.from("claude_usage_windows")
-      .select("account_id, provider, account_name, meter_key, label, meter_kind, window_end, peak_percent, samples, first_seen, last_seen")
-      .gte("window_end", since).order("window_end").order("account_id").order("meter_key").range(from, from + 999);
-    if (error) throw new Error(error.message);
-    windows.push(...(data || []));
-    if (!data || data.length < 1000) break;
-  }
-  const { data: first } = await db.from("claude_usage_history").select("taken_at").order("taken_at").limit(1).maybeSingle();
-  return { days, since, first_at: first?.taken_at ?? null, now: new Date().toISOString(), windows };
+  const tz = await validTz(tzIn);
+  const now = Date.now();
+  const iso = (t: number) => new Date(t).toISOString();
+  const [cur, prev] = await Promise.all([
+    db.rpc("claude_usage_report", { p_since: iso(now - days * 86_400_000), p_until: iso(now), p_tz: tz }),
+    db.rpc("claude_usage_report", { p_since: iso(now - 2 * days * 86_400_000), p_until: iso(now - days * 86_400_000), p_tz: tz, p_summary: true }),
+  ]);
+  if (cur.error) throw new Error("History report is not set up yet: run the database script again. (" + cur.error.message + ")");
+  const { data: accs } = await db.from("claude_usage_accounts").select("id, name, provider, team, monthly_cost, last_profile, account_email");
+  return {
+    days, tz, now: iso(now), version: VERSION, report: cur.data, previous: prev.error ? null : prev.data,
+    accounts: (accs || []).map((a) => ({ id: a.id, name: a.name, provider: a.provider, team: a.team || "", monthly_cost: role !== "admin" || a.monthly_cost == null ? null : Number(a.monthly_cost), plan: publicView(a).plan })),
+  };
 }
 
 Deno.serve(async (req) => {
@@ -486,13 +528,13 @@ Deno.serve(async (req) => {
     if (!role) return json({ error: "Wrong dashboard key." }, 401);
     const body = await req.json().catch(() => ({}));
     if (role === "viewer") {
-      if (body.action === "ping") return json({ ok: true, role });
+      if (body.action === "ping") return json({ ok: true, role, version: VERSION });
       if (body.action === "list") return json(await list(!!body.force, role));
-      if (body.action === "history") return json(await history(body.days));
+      if (body.action === "history") return json(await history(body.days, body.tz, role));
       return json({ error: "This is a view-only link." }, 403);
     }
     switch (body.action) {
-      case "ping": return json({ ok: true, role });
+      case "ping": return json({ ok: true, role, version: VERSION });
       case "get_view_key": return json({ view_key: view });
       case "rotate_view_key": {
         const nk = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -506,8 +548,20 @@ Deno.serve(async (req) => {
       case "start": return json(await start());
       case "finish": return json(await finish(body.name, body.code, body.account_id));
       case "list": return json(await list(!!body.force, role));
-      case "history": return json(await history(body.days));
-      // Called every 10 minutes by pg_cron: keeps tokens fresh and records usage history.
+      case "history": return json(await history(body.days, body.tz));
+      case "set_meta": {
+        const upd: Record<string, unknown> = {};
+        if ("team" in body) upd.team = String(body.team || "").trim().slice(0, 60);
+        if ("monthly_cost" in body) {
+          const c = body.monthly_cost === "" || body.monthly_cost == null ? null : Number(body.monthly_cost);
+          if (c != null && (!isFinite(c) || c < 0 || c > 100000)) return json({ error: "Monthly cost must be a number between 0 and 100000." }, 400);
+          upd.monthly_cost = c;
+        }
+        const { error } = await db.from("claude_usage_accounts").update(upd).eq("id", String(body.id || ""));
+        if (error) throw new Error(error.message);
+        return json({ ok: true });
+      }
+      // Called every 5 minutes by pg_cron: keeps tokens fresh and records usage history.
       case "snapshot": { const r = await list(false, role); return json({ ok: true, accounts: r.accounts.length }); }
       case "rename": {
         await db.from("claude_usage_accounts").update({ name: String(body.name || "").slice(0, 80) }).eq("id", body.id);

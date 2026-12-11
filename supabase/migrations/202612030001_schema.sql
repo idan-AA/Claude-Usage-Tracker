@@ -62,6 +62,10 @@ alter table public.claude_usage_accounts add column if not exists last_fetched_a
 alter table public.claude_usage_accounts add column if not exists created_at      timestamptz not null default now();
 alter table public.claude_usage_accounts add column if not exists needs_reauth     boolean not null default false; -- sign-in died; the card shows Reconnect
 alter table public.claude_usage_accounts add column if not exists last_snapshot_at timestamptz;                   -- last row written to claude_usage_history
+alter table public.claude_usage_accounts add column if not exists last_snapshot_sig text;                         -- what that row held, to skip unchanged rows
+alter table public.claude_usage_accounts add column if not exists last_raw_at      timestamptz;                   -- last time the raw usage response was kept
+alter table public.claude_usage_accounts add column if not exists team             text not null default '';      -- for grouping in Insights
+alter table public.claude_usage_accounts add column if not exists monthly_cost     numeric;                       -- what the subscription costs per month, for cost figures
 
 do $$
 begin
@@ -96,8 +100,9 @@ revoke all on public.claude_usage_config   from anon, authenticated;
 revoke all on public.claude_usage_accounts from anon, authenticated;
 
 -- ---------------------------------------------------------------------------
--- Usage history. The edge function writes one row per account about every
--- 10 minutes (pg_cron below, plus whenever the dashboard is open).
+-- Usage history. The edge function writes one row per account every 5 minutes
+-- (pg_cron below, plus whenever the dashboard is open). Rows where nothing changed
+-- are only written every 30 minutes; the raw usage response is kept once an hour.
 -- No foreign key on purpose: removing an account keeps its history.
 create table if not exists public.claude_usage_history (
   id            bigint generated always as identity primary key,
@@ -106,9 +111,11 @@ create table if not exists public.claude_usage_history (
   account_name  text        not null default '',
   account_email text        not null default '',
   taken_at      timestamptz not null default now(),
-  meters        jsonb       not null default '[]'::jsonb, -- [{key, label, kind, percent, resets_at}], kind = session | weekly | extra | other
+  meters        jsonb       not null default '[]'::jsonb, -- [{key, label, kind, percent, resets_at}], kind = session | weekly | surface | extra | other
   usage         jsonb                                     -- raw usage response, for anything the flattening misses
 );
+alter table public.claude_usage_history add column if not exists plan text not null default '';
+
 create index if not exists claude_usage_history_account_idx on public.claude_usage_history (account_id, taken_at);
 create index if not exists claude_usage_history_taken_idx   on public.claude_usage_history (taken_at);
 
@@ -147,7 +154,132 @@ revoke all on public.claude_usage_history_meters from anon, authenticated;
 revoke all on public.claude_usage_windows        from anon, authenticated;
 
 -- ---------------------------------------------------------------------------
--- Every 10 minutes, ask the edge function to check every account. This records
+-- Insights report for one time range, as JSON. Used by the History view.
+-- Usage is measured in "points": percentage points of a limit used. 100 weekly
+-- points = one account's whole weekly limit. A point is counted when a limit's %
+-- goes up between two checks (or from 0 after the limit resets).
+--   totals    per account: weekly/session points, extra-usage credits, active and blocked minutes, limits hit
+--   daily     the same per local day
+--   heat      weekly/session points by weekday (1 = Monday) and local hour
+--   surfaces  points per surface (Claude Code, chat, ...); other = model and app limits
+--   events    each stretch of time an account sat at a limit
+--   windows   each limit window that ended in the range, with its peak and when it hit 100%
+create or replace function public.claude_usage_report(
+  p_since timestamptz, p_until timestamptz, p_tz text default 'UTC', p_summary boolean default false
+) returns jsonb
+language sql stable
+set search_path = public
+as $fn$
+with
+m as (
+  select h.account_id as a, h.taken_at as t, x->>'key' as k, x->>'label' as l, x->>'kind' as kind,
+         (x->>'percent')::numeric as p, nullif(x->>'resets_at', '')::timestamptz as r,
+         (x->>'used_credits')::numeric as c, (x->>'minutes')::int as mins
+    from public.claude_usage_history h
+   cross join lateral jsonb_array_elements(h.meters) x
+   where h.taken_at >= p_since - interval '2 days' and h.taken_at < p_until
+),
+d as (
+  select m.*, lag(t) over w as pt, lag(p) over w as pp, lag(r) over w as pr, lag(c) over w as pc
+    from m window w as (partition by a, k order by t)
+),
+dd as (
+  select a, t, k, l, kind, p,
+         case when pt is null or p is null then null
+              when (r is null and pr is null) or abs(extract(epoch from (r - pr))) < 600 then greatest(p - coalesce(pp, 0), 0)
+              else p end as dp,
+         case when pc is null or c is null then null when c >= pc then c - pc else c end as dc
+    from d
+   where t >= p_since
+),
+s as (
+  select a, t,
+         max(p) filter (where kind in ('session', 'weekly')) as top,
+         (array_agg(l order by p desc) filter (where kind in ('session', 'weekly')))[1] as top_l,
+         coalesce(sum(dp) filter (where kind in ('session', 'weekly')), 0) > 0 as active
+    from dd group by a, t
+),
+s2 as (
+  select s.*,
+         least(coalesce(extract(epoch from (lead(t) over w - t)) / 60, 5), 35) as span_next,
+         least(coalesce(extract(epoch from (t - lag(t) over w)) / 60, 5), 10) as span_prev,
+         coalesce(top, 0) >= 100 as blocked
+    from s window w as (partition by a order by t)
+),
+s3 as (
+  select s2.*, sum(case when blocked then 0 else 1 end) over (partition by a order by t) as grp from s2
+),
+pts as (
+  select a, (t at time zone p_tz)::date as day,
+         sum(dp) filter (where kind = 'weekly') as w, sum(dp) filter (where kind = 'session') as sp,
+         sum(dc) filter (where kind = 'extra') as x
+    from dd group by a, day
+),
+mns as (
+  select a, (t at time zone p_tz)::date as day,
+         coalesce(sum(span_prev) filter (where active), 0) as act, coalesce(sum(span_next) filter (where blocked), 0) as blk
+    from s3 group by a, day
+),
+daily as (
+  select coalesce(pts.a, mns.a) as a, coalesce(pts.day, mns.day) as day,
+         coalesce(w, 0) as w, coalesce(sp, 0) as s, coalesce(x, 0) as x, coalesce(act, 0) as act, coalesce(blk, 0) as blk
+    from pts full join mns on pts.a = mns.a and pts.day = mns.day
+),
+win as (
+  select a, k, (array_agg(l order by t desc))[1] as l, (array_agg(kind order by t desc))[1] as kind,
+         to_timestamp(round(extract(epoch from r) / 600) * 600) as e, max(mins) as mins,
+         max(p) as peak, min(t) as f, max(t) as la, count(*) as n, min(t) filter (where p >= 100) as hit
+    from m
+   where r is not null and kind in ('session', 'weekly', 'other')
+   group by a, k, to_timestamp(round(extract(epoch from r) / 600) * 600)
+),
+win_in as (
+  select * from win where e >= p_since and e < p_until + interval '8 days'
+),
+tot as (
+  select a, sum(w) as w, sum(s) as s, sum(x) as x, sum(act) as act, sum(blk) as blk from daily group by a
+),
+hits as (
+  select a, count(*) filter (where kind = 'session') as hs, count(*) filter (where kind = 'weekly') as hw
+    from win_in where peak >= 100 and e <= p_until group by a
+),
+names as (
+  select distinct on (account_id) account_id as a, account_name as n, provider as pr, plan
+    from public.claude_usage_history
+   where taken_at >= p_since - interval '2 days' and taken_at < p_until
+   order by account_id, taken_at desc
+)
+select jsonb_build_object(
+  'since', p_since, 'until', p_until, 'tz', p_tz,
+  'first_at', (select min(taken_at) from public.claude_usage_history),
+  'snapshots', (select count(distinct (a, t)) from dd),
+  'names', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n, 'pr', pr, 'plan', plan)), '[]') from names),
+  'totals', (select coalesce(jsonb_agg(jsonb_build_object(
+               'a', tot.a, 'w', round(tot.w, 2), 's', round(tot.s, 2), 'x', round(tot.x, 2), 'act', round(tot.act), 'blk', round(tot.blk),
+               'hs', coalesce(hits.hs, 0), 'hw', coalesce(hits.hw, 0))), '[]')
+               from tot left join hits on hits.a = tot.a),
+  'daily', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object(
+               'a', a, 'd', day, 'w', round(w, 2), 's', round(s, 2), 'x', round(x, 2), 'act', round(act), 'blk', round(blk)) order by day), '[]') from daily) end,
+  'heat', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'dow', dow, 'h', h, 'w', round(w, 2), 's', round(sp, 2))), '[]') from (
+               select a, extract(isodow from t at time zone p_tz)::int as dow, extract(hour from t at time zone p_tz)::int as h,
+                      coalesce(sum(dp) filter (where kind = 'weekly'), 0) as w, coalesce(sum(dp) filter (where kind = 'session'), 0) as sp
+                 from dd group by 1, 2, 3) q where w > 0 or sp > 0) end,
+  'surfaces', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'k', k, 'l', l, 'kind', kind, 'p', round(p, 2))), '[]') from (
+               select a, k, kind, (array_agg(l order by t desc))[1] as l, sum(dp) as p
+                 from dd where kind in ('surface', 'other') group by a, k, kind) q where p > 0) end,
+  'events', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'start', st, 'end', en, 'min', round(mn), 'l', l) order by st desc), '[]') from (
+               select a, min(t) as st, max(t + span_next::float8 * interval '1 minute') as en, sum(span_next) as mn, (array_agg(top_l order by t))[1] as l
+                 from s3 where blocked group by a, grp) q) end,
+  'windows', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object(
+               'a', a, 'k', k, 'l', l, 'kind', kind, 'e', e, 'mins', mins, 'peak', round(peak, 2), 'f', f, 'la', la, 'n', n, 'hit', hit) order by e), '[]') from win_in) end
+);
+$fn$;
+
+revoke all on function public.claude_usage_report(timestamptz, timestamptz, text, boolean) from public, anon, authenticated;
+grant execute on function public.claude_usage_report(timestamptz, timestamptz, text, boolean) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Every 5 minutes, ask the edge function to check every account. This records
 -- history even when nobody has the dashboard open, and keeps sign-ins fresh
 -- (a refresh token that is used regularly is far less likely to expire).
 -- The admin key is read from claude_usage_config at run time, so it is not
@@ -157,7 +289,7 @@ create extension if not exists pg_net with schema extensions;
 
 select cron.schedule(
   'claude-usage-snapshot',
-  '*/10 * * * *',
+  '*/5 * * * *',
   $cron$
   select net.http_post(
     url := 'https://jxrqisrrjsddmpikzdml.supabase.co/functions/v1/claude-usage',
