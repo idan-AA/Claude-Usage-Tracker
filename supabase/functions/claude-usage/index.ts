@@ -72,7 +72,12 @@ async function tokenPost(body: Record<string, string>) {
       body: new URLSearchParams(body).toString(), signal: ac.signal,
     });
     const text = await res.text();
-    if (!res.ok) throw new Error(`token endpoint ${res.status}: ${text.slice(0, 200)}`);
+    if (!res.ok) {
+      const err = new Error(`token endpoint ${res.status}: ${text.slice(0, 200)}`) as Error & { status?: number; reauth?: boolean };
+      err.status = res.status;
+      err.reauth = res.status === 401 || /invalid_grant/.test(text);
+      throw err;
+    }
     return JSON.parse(text);
   } finally { clearTimeout(t); }
 }
@@ -87,10 +92,33 @@ async function start() {
   return { url: `${AUTHORIZE_URL}?${q}` };
 }
 
-async function finish(name: string, pasted: string) {
+// Reconnect: put fresh tokens on an existing account row, so its name, order and history stay.
+async function reconnectTarget(accountId: unknown, provider: string) {
+  if (!accountId) return null;
+  const { data, error } = await db.from("claude_usage_accounts").select("id, provider, account_email, last_profile").eq("id", String(accountId)).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error("That account no longer exists. Add it again instead.");
+  if ((data.provider || "claude") !== provider) throw new Error("Provider mismatch for this account.");
+  return data;
+}
+function checkSameAccount(target: any, email: string) {
+  if (target?.account_email && email && target.account_email.toLowerCase() !== email.toLowerCase()) {
+    throw new Error(`You signed in as ${email}, but this card is ${target.account_email}. Sign in with ${target.account_email} (a private window helps), or add ${email} as a new account.`);
+  }
+}
+async function applyReconnect(id: string, row: Record<string, unknown>) {
+  const { error } = await db.from("claude_usage_accounts").update({
+    ...row, needs_reauth: false, last_error: null, last_fetched_at: null,
+  }).eq("id", id);
+  if (error) throw new Error(error.message);
+  return { id, reconnected: true };
+}
+
+async function finish(name: string, pasted: string, accountId?: unknown) {
   pasted = (pasted || "").trim();
   if (!pasted) throw new Error("Paste the code from Claude's page first.");
-  const id = crypto.randomUUID();
+  const target = await reconnectTarget(accountId, "claude");
+  const id = target ? target.id : crypto.randomUUID();
   let row: Record<string, unknown>;
   if (/^sk-ant-oat/.test(pasted)) {
     row = { kind: "setup_token", sealed_access: await seal(pasted, id), sealed_refresh: null, expires_at: 0, account_email: "" };
@@ -116,6 +144,11 @@ async function finish(name: string, pasted: string) {
   } else {
     throw new Error("That doesn't look like a sign-in code (CODE#STATE) or a setup token (sk-ant-oat...). API keys have no subscription usage to show.");
   }
+  if (target) {
+    checkSameAccount(target, row.account_email as string);
+    if (!row.account_email) delete row.account_email;
+    return applyReconnect(id, { ...row, token_tail: pasted.slice(-4) });
+  }
   const { count } = await db.from("claude_usage_accounts").select("id", { count: "exact", head: true });
   const finalName = (name || "").trim() || (row.account_email as string) || "Claude account";
   const { error } = await db.from("claude_usage_accounts").insert({
@@ -125,10 +158,27 @@ async function finish(name: string, pasted: string) {
   return { id };
 }
 
+// Refresh tokens rotate on use. If two requests refresh at once, the loser gets invalid_grant even though
+// the account is fine: re-read the row and use the token the winner stored before giving up.
+async function rotatedElsewhere(acc: any): Promise<string | null> {
+  const { data } = await db.from("claude_usage_accounts").select("sealed_access, sealed_refresh, expires_at").eq("id", acc.id).maybeSingle();
+  if (data && data.sealed_refresh !== acc.sealed_refresh && (!data.expires_at || data.expires_at > Date.now() + 60_000)) {
+    return unseal(data.sealed_access, acc.id);
+  }
+  return null;
+}
+
 async function accessTokenFor(acc: any): Promise<string> {
   if (acc.kind === "oauth" && acc.sealed_refresh && acc.expires_at && Date.now() >= acc.expires_at - 10 * 60_000) {
     const rt = await unseal(acc.sealed_refresh, acc.id + ":r");
-    const j = await tokenPost({ grant_type: "refresh_token", refresh_token: rt, client_id: CLIENT_ID });
+    let j;
+    try {
+      j = await tokenPost({ grant_type: "refresh_token", refresh_token: rt, client_id: CLIENT_ID });
+    } catch (e) {
+      const other = await rotatedElsewhere(acc);
+      if (other) return other;
+      throw e;
+    }
     const upd = {
       sealed_access: await seal(j.access_token, acc.id),
       sealed_refresh: j.refresh_token ? await seal(j.refresh_token, acc.id + ":r") : acc.sealed_refresh,
@@ -190,7 +240,8 @@ async function codexStart() {
   return { id, url: `${CODEX_ISSUER}/codex/device`, code };
 }
 
-async function finishCodex(attempt: string, name: string) {
+async function finishCodex(attempt: string, name: string, accountId?: unknown) {
+  const target = await reconnectTarget(accountId, "codex");
   let p: { d: string; u: string; t: number };
   try { p = JSON.parse(await unseal(String(attempt || ""), CODEX_PENDING_AAD)); }
   catch { throw new Error("Start Codex sign-in again."); }
@@ -198,7 +249,7 @@ async function finishCodex(attempt: string, name: string) {
   const poll = await codexFetch(`${CODEX_ISSUER}/api/accounts/deviceauth/token`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_auth_id: p.d, user_code: p.u }),
   });
-  if (poll.status === 403 || poll.status === 404) throw new Error("Not approved yet. Enter the code on OpenAI's page and approve, then click Save.");
+  if (poll.status === 403 || poll.status === 404) return { pending: true };
   if (!poll.ok || !poll.data?.authorization_code) throw new Error(`OpenAI sign-in failed (${poll.status}). Start Codex sign-in again.`);
   const ex = await codexFetch(`${CODEX_ISSUER}/oauth/token`, {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -211,6 +262,17 @@ async function finishCodex(attempt: string, name: string) {
   const claims = jwtClaims(ex.data.id_token);
   const auth = claims["https://api.openai.com/auth"] || {};
   const email = claims.email || claims["https://api.openai.com/profile"]?.email || "";
+  if (target) {
+    checkSameAccount(target, email);
+    const id = target.id;
+    return applyReconnect(id, {
+      kind: "oauth", ...(email ? { account_email: email } : {}),
+      last_profile: { ...(target.last_profile || {}), ...(auth.chatgpt_plan_type ? { plan: auth.chatgpt_plan_type } : {}), ...(auth.chatgpt_account_id ? { account_id: auth.chatgpt_account_id } : {}) },
+      sealed_access: await seal(ex.data.access_token, id),
+      sealed_refresh: ex.data.refresh_token ? await seal(ex.data.refresh_token, id + ":r") : null,
+      expires_at: jwtExpiry(ex.data.access_token),
+    });
+  }
   const id = crypto.randomUUID();
   const { count } = await db.from("claude_usage_accounts").select("id", { count: "exact", head: true });
   const { error } = await db.from("claude_usage_accounts").insert({
@@ -230,8 +292,12 @@ async function codexRefreshToken(acc: any): Promise<string> {
     body: JSON.stringify({ grant_type: "refresh_token", client_id: CODEX_CLIENT_ID, refresh_token: await unseal(acc.sealed_refresh, acc.id + ":r") }),
   });
   if (!r.ok || !r.data?.access_token) {
-    const err = new Error(`token refresh ${r.status}`) as Error & { status?: number };
-    err.status = r.status === 400 ? 401 : r.status; throw err;
+    const other = await rotatedElsewhere(acc);
+    if (other) return other;
+    const err = new Error(`token refresh ${r.status}: ${r.text.slice(0, 200)}`) as Error & { status?: number; reauth?: boolean };
+    err.status = r.status === 400 ? 401 : r.status;
+    err.reauth = r.status === 400 || r.status === 401;
+    throw err;
   }
   await db.from("claude_usage_accounts").update({
     sealed_access: await seal(r.data.access_token, acc.id),
@@ -274,20 +340,82 @@ async function codexUsage(acc: any) {
   return { windows, plan: typeof r.data.plan_type === "string" ? r.data.plan_type : "" };
 }
 
+// Usage history: one row per account at most every SNAPSHOT_MS, with each limit flattened to
+// { key, label, kind, percent, resets_at }. kind is session (5-hour), weekly (the main weekly limit), extra or other.
+const SNAPSHOT_MS = 9 * 60_000;
+const isNum = (n: unknown): n is number => typeof n === "number" && isFinite(n);
+const humanize = (k: string) => { const s = k.replace(/_/g, " ").trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
+function meterRows(usage: any) {
+  const out: Record<string, unknown>[] = [];
+  if (!usage || typeof usage !== "object") return out;
+  if (Array.isArray(usage.codex_windows)) {
+    for (const w of usage.codex_windows) {
+      if (!isNum(w?.percent)) continue;
+      const main = w.bucket === "Codex";
+      const kind = main && w.minutes === 10080 ? "weekly" : main && isNum(w.minutes) && w.minutes <= 600 ? "session" : "other";
+      const dur = w.minutes === 10080 ? "Weekly" : isNum(w.minutes) && w.minutes % 60 === 0 ? `${w.minutes / 60}-hour` : w.minutes ? `${w.minutes}-minute` : humanize(String(w.slot || ""));
+      out.push({ key: w.key, label: `${w.bucket} / ${dur}`, kind, percent: w.percent, resets_at: w.resets_at ?? null, minutes: w.minutes ?? null });
+    }
+    return out;
+  }
+  const seen = new Set<string>();
+  const push = (key: string, label: string, kind: string, p: unknown, r: unknown, extra?: Record<string, unknown>) => {
+    if (seen.has(key) || !isNum(p)) return;
+    seen.add(key);
+    out.push({ key, label, kind, percent: p, resets_at: typeof r === "string" ? r : null, ...(extra || {}) });
+  };
+  for (const [k, v] of Object.entries(usage)) {
+    if (k === "extra_usage" || k === "seven_day_breakdown" || k === "limits") continue;
+    const m = v as any;
+    if (!m || typeof m !== "object" || !isNum(m.utilization)) continue;
+    const label = k === "five_hour" ? "Session (5-hour)" : k === "seven_day" ? "Weekly / all models" : k.startsWith("seven_day_") ? "Weekly / " + humanize(k.slice(10)) : humanize(k);
+    push(k, label, k === "five_hour" ? "session" : k === "seven_day" ? "weekly" : "other", m.utilization, m.resets_at);
+  }
+  for (const l of Array.isArray(usage.limits) ? usage.limits : []) {
+    if (!l || typeof l !== "object") continue;
+    const s = l.scope && typeof l.scope === "object" ? l.scope : {};
+    const sl = String(s.model?.display_name || s.surface?.display_name || (typeof s.surface === "string" ? s.surface : "") || "");
+    if (l.kind === "five_hour") push("five_hour", "Session (5-hour)", "session", l.percent, l.resets_at);
+    else if (l.kind === "weekly_all") push("seven_day", "Weekly / all models", "weekly", l.percent, l.resets_at);
+    else if (l.kind === "weekly_scoped") push("scoped:" + (sl || "Scoped"), "Weekly / " + (sl || "Scoped"), "other", l.percent, l.resets_at);
+    else push(`limit:${l.kind || ""}:${sl}`, humanize(String(l.kind || "limit")) + (sl ? " / " + sl : ""), "other", l.percent, l.resets_at);
+  }
+  const x = usage.extra_usage;
+  if (x && typeof x === "object" && x.is_enabled === true) {
+    push("extra_usage", "Extra usage", "extra", x.utilization, null, {
+      ...(isNum(x.used_credits) ? { used_credits: x.used_credits } : {}), ...(isNum(x.monthly_limit) ? { monthly_limit: x.monthly_limit } : {}),
+    });
+  }
+  return out;
+}
+async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unknown>) {
+  const last = acc.last_snapshot_at ? new Date(acc.last_snapshot_at).getTime() : 0;
+  if (Date.now() - last < SNAPSHOT_MS) return;
+  const meters = meterRows(usage);
+  if (!meters.length) return;
+  const { error } = await db.from("claude_usage_history").insert({
+    account_id: acc.id, provider: acc.provider || "claude", account_name: acc.name || "", account_email: acc.account_email || "",
+    meters, usage,
+  });
+  if (!error) upd.last_snapshot_at = new Date().toISOString();
+}
+
 async function refreshAccount(acc: any, force: boolean) {
   const age = acc.last_fetched_at ? Date.now() - new Date(acc.last_fetched_at).getTime() : Infinity;
   if (age < (force ? MIN_FORCE_MS : CACHE_MS)) return acc;
+  // A dead sign-in only gets retried when someone clicks Refresh, not on every background check.
+  if (acc.needs_reauth && !force) return acc;
   const upd: Record<string, unknown> = { last_fetched_at: new Date().toISOString() };
   try {
     if (acc.provider === "codex") {
       const u = await codexUsage(acc);
       upd.last_usage = { codex_windows: u.windows };
-      upd.last_error = null;
+      upd.last_error = null; upd.needs_reauth = false;
       if (u.plan && u.plan !== acc.last_profile?.plan) upd.last_profile = { ...(acc.last_profile || {}), plan: u.plan };
     } else {
       const token = await accessTokenFor(acc);
       upd.last_usage = await getJson(USAGE_URL, token);
-      upd.last_error = null;
+      upd.last_error = null; upd.needs_reauth = false;
       try {
         const p = await getJson(PROFILE_URL, token);
         upd.last_profile = p;
@@ -295,10 +423,13 @@ async function refreshAccount(acc: any, force: boolean) {
         if (email && !acc.account_email) upd.account_email = email;
       } catch { /* optional */ }
     }
+    await maybeSnapshot(acc, upd.last_usage, upd);
   } catch (e) {
     const s = (e as any).status;
-    upd.last_error = s === 401 || s === 403
-      ? "Sign-in expired or revoked. Remove and add this account again."
+    const reauth = (e as any).reauth === true || s === 401 || s === 403;
+    if (reauth) upd.needs_reauth = true;
+    upd.last_error = reauth
+      ? "Sign-in expired. Click Reconnect and sign in again; the name and history are kept."
       : s === 429 ? (acc.provider === "codex" ? "OpenAI" : "Claude") + " is rate-limiting usage checks right now; showing the last numbers."
       : (e as Error).message;
   }
@@ -316,7 +447,7 @@ function publicView(a: any, role = "admin") {
   return {
     id: a.id, name: a.name, email: role === "admin" ? a.account_email : "", kind: a.kind, tail: role === "admin" ? a.token_tail : "",
     provider: a.provider || "claude", plan: a.provider === "codex" ? ["Codex", p.plan].filter(Boolean).join(" / ") : plan, tier: org.rate_limit_tier || "",
-    usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error,
+    usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
   };
 }
 
@@ -326,6 +457,23 @@ async function list(force: boolean, role = "admin") {
   const out = await Promise.all((data || []).map((a) => refreshAccount(a, force).catch((e) => ({ ...a, last_error: String(e?.message || e) }))));
   const { data: c } = await db.from("claude_usage_config").select("prefs").eq("id", 1).single();
   return { accounts: out.map((a) => publicView(a, role)), role, now: new Date().toISOString(), prefs: c?.prefs ?? {} };
+}
+
+// Usage history for the History view: one row per account per limit window, with the peak seen in it.
+async function history(daysIn: unknown) {
+  const days = Math.min(400, Math.max(1, Math.floor(Number(daysIn) || 30)));
+  const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  const windows: unknown[] = [];
+  for (let from = 0; from < 100_000; from += 1000) {
+    const { data, error } = await db.from("claude_usage_windows")
+      .select("account_id, provider, account_name, meter_key, label, meter_kind, window_end, peak_percent, samples, first_seen, last_seen")
+      .gte("window_end", since).order("window_end").order("account_id").order("meter_key").range(from, from + 999);
+    if (error) throw new Error(error.message);
+    windows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  const { data: first } = await db.from("claude_usage_history").select("taken_at").order("taken_at").limit(1).maybeSingle();
+  return { days, since, first_at: first?.taken_at ?? null, now: new Date().toISOString(), windows };
 }
 
 Deno.serve(async (req) => {
@@ -340,6 +488,7 @@ Deno.serve(async (req) => {
     if (role === "viewer") {
       if (body.action === "ping") return json({ ok: true, role });
       if (body.action === "list") return json(await list(!!body.force, role));
+      if (body.action === "history") return json(await history(body.days));
       return json({ error: "This is a view-only link." }, 403);
     }
     switch (body.action) {
@@ -353,10 +502,13 @@ Deno.serve(async (req) => {
       }
       case "codex_start": return json(await codexStart());
       case "codex_cancel": return json({ ok: true });
-      case "codex_finish": return json(await finishCodex(body.id, body.name));
+      case "codex_finish": return json(await finishCodex(body.id, body.name, body.account_id));
       case "start": return json(await start());
-      case "finish": return json(await finish(body.name, body.code));
+      case "finish": return json(await finish(body.name, body.code, body.account_id));
       case "list": return json(await list(!!body.force, role));
+      case "history": return json(await history(body.days));
+      // Called every 10 minutes by pg_cron: keeps tokens fresh and records usage history.
+      case "snapshot": { const r = await list(false, role); return json({ ok: true, accounts: r.accounts.length }); }
       case "rename": {
         await db.from("claude_usage_accounts").update({ name: String(body.name || "").slice(0, 80) }).eq("id", body.id);
         return json({ ok: true });

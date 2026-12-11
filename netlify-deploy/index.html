@@ -105,6 +105,9 @@ select.btn { padding-right: 8px; background: var(--surface); color: var(--text);
 .badge { flex: none; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
 .rename-input { padding: 4px 8px; font-weight: 650; font-size: 16px; }
 .warnbox { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 8px 10px; font-size: 13px; overflow-wrap: anywhere; }
+.warnbox.reauth { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.warnbox.reauth .btn { flex: none; }
+.reauth-count { font-size: 13px; color: var(--warn-text); background: var(--warn-bg); border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .meters { display: flex; flex-direction: column; gap: 14px; }
 .meter-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 14px; }
 .meter-top .pc { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--c); white-space: nowrap; }
@@ -150,6 +153,25 @@ dialog::backdrop { background: rgba(20,15,10,.5); }
 .toast { pointer-events: auto; display: flex; gap: 12px; align-items: center; max-width: 480px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 10px; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .toast button { background: none; border: 0; color: inherit; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 2px; opacity: .8; }
 
+/* history */
+dialog.wide { width: min(1000px, calc(100vw - 24px)); }
+.hist-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.tile { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.tile .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tile .k { font-size: 12px; color: var(--muted); }
+.hist h3 { font-size: 14px; margin: 4px 0 8px; }
+.tbl-wrap { overflow-x: auto; }
+table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tbl td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; white-space: nowrap; }
+.tbl td.r, .tbl th.r { text-align: right; font-variant-numeric: tabular-nums; }
+.hbar { display: flex; align-items: center; gap: 8px; min-width: 160px; }
+.hbar .t { flex: 1; height: 8px; background: var(--track); border-radius: 999px; overflow: hidden; }
+.hbar .f { height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
+.hbar .n { width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+.gone { color: var(--muted); font-size: 11px; }
+
 @media (max-width: 480px) { .wrap { padding: 16px 14px 56px; } header.top h1 { font-size: 20px; } .chip .nm { max-width: 110px; } }
 @media (prefers-reduced-motion: reduce) { .fill { transition: none; } .spin { animation-duration: 2s; } }
 </style>
@@ -185,6 +207,7 @@ dialog::backdrop { background: rgba(20,15,10,.5); }
       </label>
       <span class="hint-muted" id="sortHint" hidden>Switch to Custom order to drag</span>
       <button class="btn" id="custBtn" type="button" hidden>Customize</button>
+      <button class="btn" id="histBtn" type="button">History</button>
       <button class="btn" id="refreshBtn" type="button">Refresh</button>
       <button class="btn" id="shareBtn" type="button" hidden>Share</button>
       <button class="btn primary" id="addBtn" type="button" hidden>Add account</button>
@@ -197,21 +220,24 @@ dialog::backdrop { background: rgba(20,15,10,.5); }
 
 <dialog id="addDlg">
   <div class="dlg">
-    <h2>Add account</h2>
-    <label class="lbl" for="provider">Provider</label>
-    <select class="field" id="provider"><option value="claude">Claude</option><option value="codex">Codex</option></select>
-    <div class="step">
+    <h2 id="addTitle">Add account</h2>
+    <p class="note" id="reconNote" hidden></p>
+    <div class="step" id="providerStep">
+      <label class="lbl" for="provider">Provider</label>
+      <select class="field" id="provider"><option value="claude">Claude</option><option value="codex">Codex</option></select>
+    </div>
+    <div class="step" id="nameStep">
       <label class="lbl" for="accName">1. Account name (optional)</label>
       <input class="field" id="accName" type="text" autocomplete="off" maxlength="60" data-1p-ignore data-lpignore="true">
     </div>
     <div class="step">
-      <div class="lbl">2. Authorize account</div>
+      <div class="lbl" id="authLbl">2. Authorize account</div>
       <div><button class="btn" id="signBtn" type="button">Sign in with Claude</button></div>
       <p class="hint" id="signHint">Approve on Claude's page, then copy the code it shows.</p>
       <p class="hint" id="fallback" hidden><a id="fallbackLink" href="#" target="_blank" rel="noopener noreferrer">Open Claude sign-in</a></p>
     </div>
     <div class="step" id="claudeCodeStep">
-      <label class="lbl" for="accCode">3. Paste the code</label>
+      <label class="lbl" for="accCode" id="codeLbl">3. Paste the code</label>
       <input class="field" id="accCode" type="text" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="code#state">
       <p class="hint">You can also paste a <code>claude setup-token</code> token (sk-ant-oat...) instead, but it may not have permission to read usage.</p>
     </div>
@@ -247,6 +273,25 @@ dialog::backdrop { background: rgba(20,15,10,.5); }
       <button class="btn" id="shareCopy" type="button">Copy link</button>
       <button class="btn primary" id="shareDone" type="button">Done</button>
     </div>
+  </div>
+</dialog>
+
+<dialog id="histDlg" class="wide" aria-labelledby="histTitle">
+  <div class="dlg hist">
+    <div class="hist-head">
+      <h2 id="histTitle">Usage history</h2>
+      <div class="actions">
+        <select class="btn" id="histDays" aria-label="Time range">
+          <option value="7">Last 7 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last year</option>
+        </select>
+        <button class="btn" id="histCsv" type="button" disabled>Download CSV</button>
+        <button class="btn primary" id="histDone" type="button">Close</button>
+      </div>
+    </div>
+    <div id="histBody"><div class="dlg-busy">Loading…</div></div>
   </div>
 </dialog>
 
@@ -334,6 +379,7 @@ function lock(msg) {
   if ($("shareDlg").open) $("shareDlg").close();
   if ($("custDlg").open) $("custDlg").close();
   if ($("addDlg").open) $("addDlg").close();
+  if ($("histDlg").open) $("histDlg").close();
   showGate(msg);
 }
 $("gateForm").addEventListener("submit", async (ev) => {
@@ -602,9 +648,16 @@ function cardHtml(a) {
   return '<article class="card" data-card="' + esc(a.id) + '"><div class="card-head">' + (admin && sortMode() === "custom" ? DRAG_BTN.replace("{id}", esc(a.id)) : "") + '<div class="card-title"><div class="name-row">' + nameHtml + "</div>" +
     (a.email ? '<div class="email" title="' + esc(a.email) + '">' + esc(a.email) + "</div>" : "") + "</div>" +
     (a.plan ? '<span class="badge">' + esc(a.plan) + "</span>" : "") + "</div>" +
-    banner + (a.error ? '<div class="warnbox">' + esc(a.error) + "</div>" : "") + body +
+    banner + errorHtml(a) + body +
     '<div class="card-foot"><span data-ago="' + esc(a.fetched_at || "") + '">' + esc(agoText(a.fetched_at)) + "</span>" +
     (admin ? '<button class="btn small' + (armed ? " danger-armed" : "") + '" type="button" data-act="remove" data-id="' + esc(a.id) + '">' + (armed ? "Click again to remove" : "Remove") + "</button>" : "") + "</div></article>";
+}
+function errorHtml(a) {
+  if (!a.error) return "";
+  if (!a.needs_reauth) return '<div class="warnbox">' + esc(a.error) + "</div>";
+  if (!isAdmin()) return '<div class="warnbox">Sign-in expired. An admin needs to reconnect this account.</div>';
+  return '<div class="warnbox reauth"><span>Sign-in expired. Reconnect to resume tracking; the name and history are kept.</span>' +
+    '<button class="btn small primary" type="button" data-act="reconnect" data-id="' + esc(a.id) + '">Reconnect</button></div>';
 }
 function chipsHtml(list) {
   const rows = list.map((a, i) => ({ a, i, v: avail(a) }));
@@ -686,6 +739,7 @@ $("content").addEventListener("click", async (ev) => {
   if (!btn) return;
   const act = btn.dataset.act, id = btn.dataset.id;
   if (act === "add") return openAdd();
+  if (act === "reconnect") { const a = state.accounts.find((x) => x.id === id); if (a) openReconnect(a); return; }
   if (act === "rename") {
     state.editingId = id; state.renderPending = false;
     const a = state.accounts.find((x) => x.id === id);
@@ -846,8 +900,12 @@ $("content").addEventListener("keydown", (ev) => {
 /* add account dialog */
 let codexAttempt = null;
 let signGeneration = 0;
+let reconnectId = null;
+let codexPoll = null, codexPolling = false;
+function stopCodexPoll() { clearInterval(codexPoll); codexPoll = null; }
 function resetProvider() {
   signGeneration++;
+  stopCodexPoll();
   if (codexAttempt) call("codex_cancel", { id: codexAttempt }).catch(() => {});
   codexAttempt = null;
   const codex = $("provider").value === "codex";
@@ -859,8 +917,19 @@ function resetProvider() {
   $("dlgErr").textContent = "";
 }
 $("provider").onchange = resetProvider;
-$("addDlg").addEventListener("close", resetProvider);
+$("addDlg").addEventListener("close", () => { resetProvider(); setReconnect(null); });
+function setReconnect(a) {
+  reconnectId = a ? a.id : null;
+  const r = !!a;
+  $("addTitle").textContent = r ? "Reconnect " + (a.name || "account") : "Add account";
+  $("providerStep").hidden = r; $("nameStep").hidden = r; $("provider").disabled = r;
+  $("authLbl").textContent = r ? "1. Sign in again" : "2. Authorize account";
+  $("codeLbl").textContent = r ? "2. Paste the code" : "3. Paste the code";
+  $("reconNote").hidden = !r;
+  if (r) $("reconNote").textContent = "Sign in as " + (a.email || "the same account") + ". The card keeps its name, position and usage history.";
+}
 function openAdd() {
+  setReconnect(null);
   $("provider").value = "claude";
   resetProvider();
   $("accName").value = ""; $("accCode").value = "";
@@ -868,10 +937,21 @@ function openAdd() {
   $("addDlg").showModal();
 }
 $("addBtn").onclick = openAdd;
+/* one click: opens the dialog and starts sign-in in the same click, so the sign-in tab isn't blocked */
+function openReconnect(a) {
+  setReconnect(a);
+  $("provider").value = a.provider === "codex" ? "codex" : "claude";
+  resetProvider();
+  $("accName").value = ""; $("accCode").value = "";
+  $("dlgErr").textContent = ""; $("dlgBusy").hidden = true;
+  $("addDlg").showModal();
+  startSignIn();
+}
 $("cancelBtn").onclick = () => { if (!state.saving) $("addDlg").close(); };
 $("addDlg").addEventListener("cancel", (e) => { if (state.saving) e.preventDefault(); });
 
-$("signBtn").onclick = async () => {
+$("signBtn").onclick = () => startSignIn();
+async function startSignIn() {
   resetProvider();
   const generation = signGeneration;
   const codex = $("provider").value === "codex";
@@ -888,7 +968,9 @@ $("signBtn").onclick = async () => {
     }
     if (codex) {
       codexAttempt = r.id;
-      $("signHint").textContent = "Enter " + r.code + " on OpenAI's sign-in page. After approval, return here and click Save.";
+      $("signHint").textContent = "Enter " + r.code + " on OpenAI's sign-in page and approve. This dialog finishes by itself once you approve.";
+      stopCodexPoll();
+      codexPoll = setInterval(pollCodex, 5000);
     }
     if (!r.url) throw new Error("No sign-in URL returned");
     $("fallbackLink").href = r.url; $("fallback").hidden = false;
@@ -898,13 +980,39 @@ $("signBtn").onclick = async () => {
     if (e.status === 401) { lock("Wrong key"); return; }
     $("dlgErr").textContent = e.message;
   } finally { btn.disabled = false; }
-};
+}
+/* Codex: check every few seconds whether the device code was approved, so no Save click is needed */
+async function pollCodex() {
+  if (!codexAttempt || state.saving || codexPolling || !$("addDlg").open) return;
+  codexPolling = true;
+  const attempt = codexAttempt, generation = signGeneration;
+  try {
+    const r = await call("codex_finish", { name: $("accName").value.trim(), id: attempt, account_id: reconnectId });
+    if (generation !== signGeneration || (r && r.pending)) return;
+    finishDialog(r);
+  } catch (e) {
+    if (generation !== signGeneration) return;
+    stopCodexPoll();
+    if (e.status === 401) { lock("Wrong key"); return; }
+    $("dlgErr").textContent = e.message;
+  } finally { codexPolling = false; }
+}
+function finishDialog(r) {
+  const wasReconnect = !!reconnectId;
+  stopCodexPoll();
+  codexAttempt = null;
+  $("accName").value = ""; $("accCode").value = "";
+  $("addDlg").close();
+  if (wasReconnect) toast("Reconnected. Usage tracking resumed.");
+  load(true);
+}
 
 async function save() {
   if (state.saving) return;
   const code = $("accCode").value.trim();
   const codex = $("provider").value === "codex";
   if (codex && !codexAttempt) { $("dlgErr").textContent = "Start Codex sign-in first."; return; }
+  if (codex && codexPolling) return;
   if (!codex && !code) { $("dlgErr").textContent = "Paste the code from Claude first."; return; }
   state.saving = true;
   $("saveBtn").disabled = true; $("cancelBtn").disabled = true;
@@ -913,13 +1021,11 @@ async function save() {
   try {
     $("provider").disabled = $("signBtn").disabled = true;
     const name = $("accName").value.trim();
-    if (codex) await call("codex_finish", { name, id: codexAttempt });
-    else await call("finish", { name, code });
-    codexAttempt = null;
-    $("accName").value = ""; $("accCode").value = "";
-    $("addDlg").close();
+    const r = codex ? await call("codex_finish", { name, id: codexAttempt, account_id: reconnectId })
+                    : await call("finish", { name, code, account_id: reconnectId });
+    if (r && r.pending) { $("dlgErr").textContent = "Not approved yet. Enter the code on OpenAI's page and approve; this dialog finishes by itself."; return; }
     state.saving = false;
-    load(true);
+    finishDialog(r);
   } catch (e) {
     if (e.status === 401) { state.saving = false; lock("Wrong key"); return; }
     $("dlgErr").textContent = e.message;
@@ -931,6 +1037,117 @@ async function save() {
 }
 $("saveBtn").onclick = save;
 $("accCode").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!state.saving) save(); } });
+
+/* history: built from one row per account per limit window, with the highest % seen in that window.
+   A finished window's peak is how much of it was used. */
+let histData = null, histSeq = 0;
+function weekStart(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+function fmtDay(d) { return new Date(d).toLocaleDateString([], { month: "short", day: "numeric" }); }
+function hbar(p) {
+  const w = Math.max(0, Math.min(100, p));
+  return '<div class="hbar" title="' + esc(fmtPct(p)) + '"><div class="t"><div class="f" style="width:' + w + '%"></div></div><span class="n">' + esc(fmtPct(p)) + "</span></div>";
+}
+const avg = (xs) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+function histHtml(d) {
+  const now = Date.now();
+  const rows = (d.windows || []).map((w) => Object.assign({}, w, { end: new Date(w.window_end).getTime(), peak: Number(w.peak_percent) }));
+  if (!rows.length) {
+    return '<div class="empty-note">No history yet. ' + (d.first_at ? "Tracking started " + esc(new Date(d.first_at).toLocaleString()) + "; nothing in this range." :
+      "Tracking starts once the updated database script and function are deployed. A snapshot is taken every 10 minutes.") + "</div>";
+  }
+  const done = (w) => w.end <= now;
+  const weekly = rows.filter((w) => w.meter_kind === "weekly");
+  const sessions = rows.filter((w) => w.meter_kind === "session" && done(w));
+  const weeklyDone = weekly.filter(done);
+  const live = new Map(state.accounts.map((a) => [a.id, a]));
+
+  /* company, by calendar week the weekly window ended in */
+  const byWeek = new Map();
+  weeklyDone.forEach((w) => {
+    const k = weekStart(w.end).getTime();
+    if (!byWeek.has(k)) byWeek.set(k, []);
+    byWeek.get(k).push(w.peak);
+  });
+  const weeks = Array.from(byWeek.entries()).sort((a, b) => b[0] - a[0]);
+  const capPerWeek = weeks.map(([, ps]) => ps.reduce((a, b) => a + b, 0) / 100);
+  const avgWeekly = avg(weeklyDone.map((w) => w.peak));
+  const sessHit = sessions.filter((w) => w.peak >= 100).length;
+  const weekHit = weeklyDone.filter((w) => w.peak >= 100).length;
+  const nAcc = new Set(weekly.map((w) => w.account_id)).size;
+  const tile = (v, k) => '<div class="tile"><div class="v">' + esc(v) + '</div><div class="k">' + esc(k) + "</div></div>";
+  const capAvg = avg(capPerWeek);
+  let html = '<div class="tiles">' +
+    tile(avgWeekly == null ? "n/a" : fmtPct(avgWeekly), "Average weekly limit used, per account (finished weeks)") +
+    tile(capAvg == null ? "n/a" : capAvg.toFixed(1) + " of " + nAcc, "Accounts' worth of weekly capacity used, average week") +
+    tile(String(sessHit), "Times a 5-hour limit was hit (of " + sessions.length + " sessions)") +
+    tile(String(weekHit), "Times a weekly limit was hit") + "</div>";
+
+  /* by account */
+  const accs = new Map();
+  rows.forEach((w) => {
+    if (!accs.has(w.account_id)) accs.set(w.account_id, { id: w.account_id, name: w.account_name, provider: w.provider, wk: [], cur: null, ss: [], hits: 0 });
+    const a = accs.get(w.account_id);
+    if (w.meter_kind === "weekly") { if (done(w)) a.wk.push(w.peak); else a.cur = w.peak; }
+    if (w.meter_kind === "session" && done(w)) a.ss.push(w.peak);
+    if ((w.meter_kind === "weekly" || w.meter_kind === "session") && done(w) && w.peak >= 100) a.hits++;
+  });
+  const accRows = Array.from(accs.values()).sort((x, y) => (avg(y.wk) ?? -1) - (avg(x.wk) ?? -1));
+  html += '<h3>By account</h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Account</th><th>Avg weekly used</th><th class="r">Highest week</th><th class="r">This week so far</th><th class="r">5-hour sessions</th><th class="r">Avg session</th><th class="r">Limits hit</th></tr></thead><tbody>' +
+    accRows.map((a) => {
+      const cur = live.get(a.id);
+      const nm = (cur && cur.name) || a.name || "Unnamed account";
+      const aw = avg(a.wk), as = avg(a.ss);
+      return "<tr><td>" + esc(nm) + ' <span class="gone">' + esc(a.provider === "codex" ? "Codex" : "Claude") + (cur ? "" : " · removed") + "</span></td>" +
+        "<td>" + (aw == null ? '<span class="gone">no finished week yet</span>' : hbar(aw)) + "</td>" +
+        '<td class="r">' + (a.wk.length ? esc(fmtPct(Math.max.apply(null, a.wk))) : "–") + "</td>" +
+        '<td class="r">' + (a.cur == null ? "–" : esc(fmtPct(a.cur))) + "</td>" +
+        '<td class="r">' + a.ss.length + "</td>" +
+        '<td class="r">' + (as == null ? "–" : esc(fmtPct(as))) + "</td>" +
+        '<td class="r">' + a.hits + "</td></tr>";
+    }).join("") + "</tbody></table></div>";
+
+  /* by week */
+  if (weeks.length) {
+    html += '<h3>By week (weekly limits that reset that week)</h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Week of</th><th class="r">Accounts</th><th>Avg used per account</th><th class="r">Capacity used</th></tr></thead><tbody>' +
+      weeks.map(([k, ps], i) => "<tr><td>" + esc(fmtDay(k)) + '</td><td class="r">' + ps.length + "</td><td>" + hbar(avg(ps)) +
+        '</td><td class="r">' + esc(capPerWeek[i].toFixed(2)) + " of " + ps.length + "</td></tr>").join("") + "</tbody></table></div>";
+  }
+  html += '<p class="note">' + (d.first_at ? "Tracking since " + esc(new Date(d.first_at).toLocaleDateString()) + ". " : "") +
+    "Each account is checked every 10 minutes; a window's figure is the highest % seen before it reset, so very short spikes right before a reset can be missed. The CSV has one row per account per limit window.</p>";
+  return html;
+}
+async function loadHistory() {
+  const seq = ++histSeq;
+  $("histCsv").disabled = true;
+  $("histBody").innerHTML = '<div class="dlg-busy">Loading…</div>';
+  try {
+    const d = await call("history", { days: Number($("histDays").value) });
+    if (seq !== histSeq) return;
+    histData = d;
+    $("histBody").innerHTML = histHtml(d);
+    $("histCsv").disabled = !(d.windows && d.windows.length);
+  } catch (e) {
+    if (seq !== histSeq) return;
+    if (e.status === 401) { $("histDlg").close(); lock("Wrong key"); return; }
+    $("histBody").innerHTML = '<div class="dlg-err">' + esc(e.message) + "</div>";
+  }
+}
+$("histBtn").onclick = () => { $("histDlg").showModal(); loadHistory(); };
+$("histDays").onchange = loadHistory;
+$("histDone").onclick = () => $("histDlg").close();
+$("histCsv").onclick = () => {
+  if (!histData) return;
+  const cols = ["account_id", "account_name", "provider", "meter_key", "label", "meter_kind", "window_end", "peak_percent", "finished", "samples", "first_seen", "last_seen"];
+  const cell = (v) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const now = Date.now();
+  const lines = [cols.join(",")].concat(histData.windows.map((w) =>
+    cols.map((c) => cell(c === "finished" ? new Date(w.window_end).getTime() <= now : w[c])).join(",")));
+  const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "usage-history-" + new Date().toISOString().slice(0, 10) + ".csv";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
 
 /* share (admin) */
 let shareTimer = null, shareArmed = false;
