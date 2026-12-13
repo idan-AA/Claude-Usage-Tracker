@@ -22,6 +22,17 @@ If the page is newer than the deployed function or database script, a banner at 
 
 The scheduled check (below) uses each sign-in every 5 minutes, so tokens are refreshed regularly instead of sitting unused, and a refresh that loses a race with a parallel request reuses the token the other request just saved.
 
+## Personal accounts (owner key)
+
+Besides the admin key and view-only links there is an **owner key**. It can do everything the admin key can, and it is the only key that sees **personal** accounts. Get it once with `select owner_key from claude_usage_config;` and sign in with it in the same "Dashboard key" box. The header then shows an "Owner" badge.
+
+- When signed in with the owner key, **Add account** has a "Personal account" checkbox, and every card has a **Make personal** / **Make shared** button.
+- A personal account, its usage history and its part of Insights and CSV exports are hidden from the admin key, view-only links and public view. For them it is as if it does not exist: they cannot see, rename, reconnect, reorder or remove it.
+- When you view with the owner key, personal accounts appear and count in Insights totals like any other account.
+- The 5-minute check keeps tracking personal accounts. Their history rows are marked personal, so they stay private even after the account is removed. Making an account shared again shares its past history too.
+
+Keep the owner key to yourself. Anyone who has it sees your personal accounts.
+
 ## Insights (usage history)
 
 Every 5 minutes a `pg_cron` job asks the function to check every account and writes a snapshot to `claude_usage_history`: every limit's %, when it resets, the Claude Code / chat / Cowork split, model limits, and extra-usage credits. Rows where nothing changed are written every 30 minutes instead, and the raw usage response is kept once an hour, to save space.

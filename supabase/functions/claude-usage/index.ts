@@ -1,5 +1,7 @@
 // Claude + Codex usage dashboard backend.
-// One POST endpoint, body { action, ... }, header x-dashboard-key (admin key, view-only key, or empty for public view).
+// One POST endpoint, body { action, ... }, header x-dashboard-key (owner key, admin key, view-only key, or empty for public view).
+// The owner key can do everything the admin key can, and is the only key that sees personal accounts
+// (their cards, their history and their part of Insights). Every other key acts as if they don't exist.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -11,7 +13,7 @@ const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
 // Bump when the page needs something new from this function; the page warns when they don't match.
-const VERSION = 2;
+const VERSION = 3;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -32,13 +34,24 @@ const b64 = (u: Uint8Array) => { let s = ""; for (const c of u) s += String.from
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (u: Uint8Array) => b64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-let cfgCache: { seal: Uint8Array; dash: string; view: string; pub: boolean; at: number } | null = null;
+let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; pub: boolean; at: number } | null = null;
 async function cfg() {
   if (cfgCache && Date.now() - cfgCache.at < 60_000) return cfgCache;
-  const { data, error } = await db.from("claude_usage_config").select("seal_key, dashboard_key, view_key, public_view").eq("id", 1).single();
+  // select * so the function still works before the database script adds owner_key
+  const { data, error } = await db.from("claude_usage_config").select("*").eq("id", 1).single();
   if (error || !data) throw new Error("config missing");
-  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, pub: !!data.public_view, at: Date.now() };
+  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", pub: !!data.public_view, at: Date.now() };
   return cfgCache;
+}
+type Role = "owner" | "admin" | "viewer";
+const canEdit = (role: Role) => role === "owner" || role === "admin";
+const canSee = (role: Role, acc: any) => role === "owner" || !acc?.personal;
+// Changes to one account: a personal account is "not found" for anyone but the owner.
+async function assertVisible(id: unknown, role: Role) {
+  if (role === "owner") return;
+  const { data, error } = await db.from("claude_usage_accounts").select("*").eq("id", String(id || "")).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data || data.personal) throw new Error("That account no longer exists.");
 }
 async function hmac(key: Uint8Array, msg: string) {
   const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -95,11 +108,11 @@ async function start() {
 }
 
 // Reconnect: put fresh tokens on an existing account row, so its name, order and history stay.
-async function reconnectTarget(accountId: unknown, provider: string) {
+async function reconnectTarget(accountId: unknown, provider: string, role: Role) {
   if (!accountId) return null;
-  const { data, error } = await db.from("claude_usage_accounts").select("id, provider, account_email, last_profile").eq("id", String(accountId)).maybeSingle();
+  const { data, error } = await db.from("claude_usage_accounts").select("*").eq("id", String(accountId)).maybeSingle();
   if (error) throw new Error(error.message);
-  if (!data) throw new Error("That account no longer exists. Add it again instead.");
+  if (!data || !canSee(role, data)) throw new Error("That account no longer exists. Add it again instead.");
   if ((data.provider || "claude") !== provider) throw new Error("Provider mismatch for this account.");
   return data;
 }
@@ -116,10 +129,10 @@ async function applyReconnect(id: string, row: Record<string, unknown>) {
   return { id, reconnected: true };
 }
 
-async function finish(name: string, pasted: string, accountId?: unknown) {
+async function finish(name: string, pasted: string, accountId: unknown, role: Role, personal: boolean) {
   pasted = (pasted || "").trim();
   if (!pasted) throw new Error("Paste the code from Claude's page first.");
-  const target = await reconnectTarget(accountId, "claude");
+  const target = await reconnectTarget(accountId, "claude", role);
   const id = target ? target.id : crypto.randomUUID();
   let row: Record<string, unknown>;
   if (/^sk-ant-oat/.test(pasted)) {
@@ -155,6 +168,7 @@ async function finish(name: string, pasted: string, accountId?: unknown) {
   const finalName = (name || "").trim() || (row.account_email as string) || "Claude account";
   const { error } = await db.from("claude_usage_accounts").insert({
     id, name: finalName, token_tail: pasted.slice(-4), sort_order: count ?? 0, ...row,
+    ...(personal && role === "owner" ? { personal: true } : {}),
   });
   if (error) throw new Error(error.message);
   return { id };
@@ -242,8 +256,8 @@ async function codexStart() {
   return { id, url: `${CODEX_ISSUER}/codex/device`, code };
 }
 
-async function finishCodex(attempt: string, name: string, accountId?: unknown) {
-  const target = await reconnectTarget(accountId, "codex");
+async function finishCodex(attempt: string, name: string, accountId: unknown, role: Role, personal: boolean) {
+  const target = await reconnectTarget(accountId, "codex", role);
   let p: { d: string; u: string; t: number };
   try { p = JSON.parse(await unseal(String(attempt || ""), CODEX_PENDING_AAD)); }
   catch { throw new Error("Start Codex sign-in again."); }
@@ -283,6 +297,7 @@ async function finishCodex(attempt: string, name: string, accountId?: unknown) {
     token_tail: "", sealed_access: await seal(ex.data.access_token, id),
     sealed_refresh: ex.data.refresh_token ? await seal(ex.data.refresh_token, id + ":r") : null,
     expires_at: jwtExpiry(ex.data.access_token), sort_order: count ?? 0,
+    ...(personal && role === "owner" ? { personal: true } : {}),
   });
   if (error) throw new Error(error.message);
   return { id };
@@ -410,6 +425,7 @@ async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unkno
   const { error } = await db.from("claude_usage_history").insert({
     account_id: acc.id, provider: acc.provider || "claude", account_name: acc.name || "", account_email: acc.account_email || "",
     plan: publicView(acc).plan || "", meters, usage: rawDue ? usage : null,
+    ...(acc.personal ? { personal: true } : {}),
   });
   if (error) { console.error("history insert failed", error.message); return; }
   const now = new Date().toISOString();
@@ -460,7 +476,8 @@ async function refreshAccount(acc: any, force: boolean) {
   return { ...acc, ...upd };
 }
 
-function publicView(a: any, role = "admin") {
+function publicView(a: any, role: Role = "admin") {
+  const admin = canEdit(role);
   const p = a.last_profile || {};
   const org = p.organization || {};
   let plan = "";
@@ -468,19 +485,25 @@ function publicView(a: any, role = "admin") {
   else if (p.account?.has_claude_pro || /pro/i.test(org.organization_type || "")) plan = "Pro";
   else if (org.organization_type) plan = String(org.organization_type).replace(/^claude_/, "");
   return {
-    id: a.id, name: a.name, email: role === "admin" ? a.account_email : "", kind: a.kind, tail: role === "admin" ? a.token_tail : "",
+    id: a.id, name: a.name, email: admin ? a.account_email : "", kind: a.kind, tail: admin ? a.token_tail : "",
     provider: a.provider || "claude", plan: a.provider === "codex" ? ["Codex", p.plan].filter(Boolean).join(" / ") : plan, tier: org.rate_limit_tier || "",
     usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
-    team: a.team || "", monthly_cost: role !== "admin" || a.monthly_cost == null ? null : Number(a.monthly_cost),
+    team: a.team || "", monthly_cost: !admin || a.monthly_cost == null ? null : Number(a.monthly_cost),
+    personal: !!a.personal,
   };
 }
 
-async function list(force: boolean, role = "admin") {
+async function list(force: boolean, role: Role) {
   const { data, error } = await db.from("claude_usage_accounts").select("*").order("sort_order").order("created_at");
   if (error) throw new Error(error.message);
+  // Every account is refreshed (the 5-minute check runs with the admin key and must cover personal ones too),
+  // but only the owner gets personal accounts back.
   const out = await Promise.all((data || []).map((a) => refreshAccount(a, force).catch((e) => ({ ...a, last_error: String(e?.message || e) }))));
   const { data: c } = await db.from("claude_usage_config").select("prefs").eq("id", 1).single();
-  return { accounts: out.map((a) => publicView(a, role)), role, now: new Date().toISOString(), prefs: c?.prefs ?? {}, version: VERSION, setup: await setupState() };
+  return {
+    accounts: out.filter((a) => canSee(role, a)).map((a) => publicView(a, role)), role, now: new Date().toISOString(),
+    prefs: c?.prefs ?? {}, version: VERSION, setup: await setupState(),
+  };
 }
 
 // What the database script has created, so the page can say exactly what is missing.
@@ -489,8 +512,9 @@ async function setupState() {
   if (setupCache && Date.now() - setupCache.at < 60_000) return setupCache.v;
   const a = await db.from("claude_usage_accounts").select("needs_reauth, last_snapshot_sig, team, monthly_cost").limit(1);
   const h = await db.from("claude_usage_history").select("id").limit(1);
-  const r = await db.rpc("claude_usage_report", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_tz: "UTC" });
-  const v = { reconnect: !a.error, history: !h.error, report: !r.error };
+  const r = await db.rpc("claude_usage_report", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_tz: "UTC", p_personal: false });
+  const p = await db.from("claude_usage_history").select("personal").limit(1);
+  const v = { reconnect: !a.error, history: !h.error, report: !r.error, personal: !p.error && !r.error };
   setupCache = { v, at: Date.now() };
   return v;
 }
@@ -501,20 +525,22 @@ async function validTz(tz: unknown) {
   const t = String(tz || "UTC").slice(0, 64);
   try { new Intl.DateTimeFormat("en-US", { timeZone: t }); return t; } catch { return "UTC"; }
 }
-async function history(daysIn: unknown, tzIn: unknown, role = "admin") {
+async function history(daysIn: unknown, tzIn: unknown, role: Role) {
   const days = Math.min(400, Math.max(1, Math.floor(Number(daysIn) || 30)));
   const tz = await validTz(tzIn);
   const now = Date.now();
   const iso = (t: number) => new Date(t).toISOString();
+  const p_personal = role === "owner";
   const [cur, prev] = await Promise.all([
-    db.rpc("claude_usage_report", { p_since: iso(now - days * 86_400_000), p_until: iso(now), p_tz: tz }),
-    db.rpc("claude_usage_report", { p_since: iso(now - 2 * days * 86_400_000), p_until: iso(now - days * 86_400_000), p_tz: tz, p_summary: true }),
+    db.rpc("claude_usage_report", { p_since: iso(now - days * 86_400_000), p_until: iso(now), p_tz: tz, p_personal }),
+    db.rpc("claude_usage_report", { p_since: iso(now - 2 * days * 86_400_000), p_until: iso(now - days * 86_400_000), p_tz: tz, p_summary: true, p_personal }),
   ]);
   if (cur.error) throw new Error("History report is not set up yet: run the database script again. (" + cur.error.message + ")");
-  const { data: accs } = await db.from("claude_usage_accounts").select("id, name, provider, team, monthly_cost, last_profile, account_email");
+  const { data: all } = await db.from("claude_usage_accounts").select("*");
+  const accs = (all || []).filter((a) => canSee(role, a));
   return {
     days, tz, now: iso(now), version: VERSION, report: cur.data, previous: prev.error ? null : prev.data,
-    accounts: (accs || []).map((a) => ({ id: a.id, name: a.name, provider: a.provider, team: a.team || "", monthly_cost: role !== "admin" || a.monthly_cost == null ? null : Number(a.monthly_cost), plan: publicView(a).plan })),
+    accounts: accs.map((a) => ({ id: a.id, name: a.name, provider: a.provider, team: a.team || "", monthly_cost: !canEdit(role) || a.monthly_cost == null ? null : Number(a.monthly_cost), plan: publicView(a).plan, personal: !!a.personal })),
   };
 }
 
@@ -523,8 +549,8 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const key = req.headers.get("x-dashboard-key") || "";
-    const { dash, view, pub } = await cfg();
-    const role = safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : (!key && pub) ? "viewer" : null;
+    const { dash, view, owner, pub } = await cfg();
+    const role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : (!key && pub) ? "viewer" : null;
     if (!role) return json({ error: "Wrong dashboard key." }, 401);
     const body = await req.json().catch(() => ({}));
     if (role === "viewer") {
@@ -544,13 +570,18 @@ Deno.serve(async (req) => {
       }
       case "codex_start": return json(await codexStart());
       case "codex_cancel": return json({ ok: true });
-      case "codex_finish": return json(await finishCodex(body.id, body.name, body.account_id));
+      case "codex_finish": return json(await finishCodex(body.id, body.name, body.account_id, role, body.personal === true));
       case "start": return json(await start());
-      case "finish": return json(await finish(body.name, body.code, body.account_id));
+      case "finish": return json(await finish(body.name, body.code, body.account_id, role, body.personal === true));
       case "list": return json(await list(!!body.force, role));
-      case "history": return json(await history(body.days, body.tz));
+      case "history": return json(await history(body.days, body.tz, role));
       case "set_meta": {
+        await assertVisible(body.id, role);
         const upd: Record<string, unknown> = {};
+        if ("personal" in body) {
+          if (role !== "owner") return json({ error: "Only the owner key can make an account personal." }, 403);
+          upd.personal = body.personal === true;
+        }
         if ("team" in body) upd.team = String(body.team || "").trim().slice(0, 60);
         if ("monthly_cost" in body) {
           const c = body.monthly_cost === "" || body.monthly_cost == null ? null : Number(body.monthly_cost);
@@ -559,17 +590,27 @@ Deno.serve(async (req) => {
         }
         const { error } = await db.from("claude_usage_accounts").update(upd).eq("id", String(body.id || ""));
         if (error) throw new Error(error.message);
+        if ("personal" in upd) {
+          // Keep the account's past history private (or shared) along with it.
+          const h = await db.from("claude_usage_history").update({ personal: upd.personal }).eq("account_id", String(body.id || ""));
+          if (h.error) throw new Error(h.error.message);
+        }
         return json({ ok: true });
       }
       // Called every 5 minutes by pg_cron: keeps tokens fresh and records usage history.
       case "snapshot": { const r = await list(false, role); return json({ ok: true, accounts: r.accounts.length }); }
       case "rename": {
+        await assertVisible(body.id, role);
         await db.from("claude_usage_accounts").update({ name: String(body.name || "").slice(0, 80) }).eq("id", body.id);
         return json({ ok: true });
       }
       case "reorder": {
         const ids: unknown = body.ids;
         if (!Array.isArray(ids) || ids.length > 200 || !ids.every((x) => typeof x === "string")) return json({ error: "ids must be a list" }, 400);
+        if (role !== "owner") {
+          const { data: priv } = await db.from("claude_usage_accounts").select("id").eq("personal", true);
+          if ((priv || []).some((p) => ids.includes(p.id))) return json({ error: "That account no longer exists." }, 400);
+        }
         await Promise.all(ids.map((id, i) => db.from("claude_usage_accounts").update({ sort_order: i }).eq("id", id)));
         return json({ ok: true });
       }
@@ -580,6 +621,7 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       case "delete": {
+        await assertVisible(body.id, role);
         const { error } = await db.from("claude_usage_accounts").delete().eq("id", body.id);
         if (error) throw error;
         return json({ ok: true });

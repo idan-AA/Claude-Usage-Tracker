@@ -116,6 +116,9 @@ select.btn { padding-right: 8px; background: var(--surface); color: var(--text);
 .reset { font-size: 12px; color: var(--muted); min-height: 1em; }
 .limit { color: var(--bad); font-weight: 600; }
 .mtag { font-size: 11px; font-weight: 500; color: var(--muted); background: var(--surface-2); padding: 0 7px; border-radius: 999px; margin-left: 4px; white-space: nowrap; }
+.badge.personal { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+.check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-size: 14px; }
+.check input { margin-top: 3px; }
 .viewbadge { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); padding: 1px 9px; border-radius: 999px; vertical-align: middle; margin-left: 6px; }
 .limitbanner { background: color-mix(in srgb, var(--bad) 13%, transparent); color: var(--bad); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .bd { display: flex; flex-direction: column; gap: 6px; }
@@ -296,6 +299,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
       <p class="hint" id="signHint">Approve on Claude's page, then copy the code it shows.</p>
       <p class="hint" id="fallback" hidden><a id="fallbackLink" href="#" target="_blank" rel="noopener noreferrer">Open Claude sign-in</a></p>
     </div>
+    <div class="step" id="personalStep" hidden>
+      <label class="check"><input type="checkbox" id="accPersonal"><span><b>Personal account</b><br><span class="hint-muted">Only your owner key sees it, its history and its stats. The admin key and view-only links never see it.</span></span></label>
+    </div>
     <div class="step" id="claudeCodeStep">
       <label class="lbl" for="accCode" id="codeLbl">3. Paste the code</label>
       <input class="field" id="accCode" type="text" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="code#state">
@@ -367,11 +373,15 @@ function lsSet(v) { try { localStorage.setItem(KEY_NAME, v); } catch (e) {} }
 function lsDel() { try { localStorage.removeItem(KEY_NAME); } catch (e) {} }
 function sortGet() { try { return localStorage.getItem(SORT_NAME); } catch (e) { return null; } }
 function sortSet(v) { try { localStorage.setItem(SORT_NAME, v); } catch (e) {} }
-function isAdmin() { return state.role === "admin"; }
+function isAdmin() { return state.role === "admin" || state.role === "owner"; }
+function isOwner() { return state.role === "owner"; }
+function roleOf(r) { return r && (r.role === "viewer" || r.role === "owner") ? r.role : "admin"; }
 function applyRole() {
   const admin = isAdmin(), viewer = state.role === "viewer";
   $("custBtn").hidden = !admin; $("addBtn").hidden = !admin; $("shareBtn").hidden = !admin;
-  $("viewBadge").hidden = !viewer;
+  $("viewBadge").hidden = !viewer && !isOwner();
+  $("viewBadge").textContent = isOwner() ? "Owner" : "View only";
+  $("viewBadge").title = isOwner() ? "Signed in with the owner key: personal accounts are shown" : "";
   $("lockBtn").textContent = state.key === "" ? "Admin sign in" : viewer ? "Sign out" : "Lock";
 }
 
@@ -443,7 +453,7 @@ $("gateForm").addEventListener("submit", async (ev) => {
   btn.disabled = true; $("gateErr").textContent = "";
   try {
     const r = await call("ping", {}, k);
-    state.role = r && r.role === "viewer" ? "viewer" : "admin";
+    state.role = roleOf(r);
     lsSet(k); state.key = k; startApp();
   } catch (e) {
     $("gateErr").textContent = e.status === 401 ? "Wrong key" : e.message;
@@ -700,10 +710,13 @@ function cardHtml(a) {
   }
   return '<article class="card" data-card="' + esc(a.id) + '"><div class="card-head">' + (admin && sortMode() === "custom" ? DRAG_BTN.replace("{id}", esc(a.id)) : "") + '<div class="card-title"><div class="name-row">' + nameHtml + "</div>" +
     (a.email ? '<div class="email" title="' + esc(a.email) + '">' + esc(a.email) + "</div>" : "") + "</div>" +
+    (a.personal ? '<span class="badge personal" title="Only your owner key can see this account">Personal</span>' : "") +
     (a.plan ? '<span class="badge">' + esc(a.plan) + "</span>" : "") + "</div>" +
     banner + errorHtml(a) + body +
     '<div class="card-foot"><span data-ago="' + esc(a.fetched_at || "") + '">' + esc(agoText(a.fetched_at)) + "</span>" +
-    (admin ? '<span class="actions">' + (canReconnect() ? '<button class="btn small" type="button" data-act="reconnect" data-id="' + esc(a.id) + '" title="Sign in to this account again">Reconnect</button>' : "") +
+    (admin ? '<span class="actions">' +
+      (isOwner() ? '<button class="btn small" type="button" data-act="personal" data-id="' + esc(a.id) + '" title="' + (a.personal ? "Show this account, its history and stats to everyone with access" : "Hide this account, its history and stats from everyone but you") + '">' + (a.personal ? "Make shared" : "Make personal") + "</button>" : "") +
+      (canReconnect() ? '<button class="btn small" type="button" data-act="reconnect" data-id="' + esc(a.id) + '" title="Sign in to this account again">Reconnect</button>' : "") +
       '<button class="btn small' + (armed ? " danger-armed" : "") + '" type="button" data-act="remove" data-id="' + esc(a.id) + '">' + (armed ? "Click again to remove" : "Remove") + "</button></span>" : "") + "</div></article>";
 }
 /* Reconnect needs the current function (older ones would add a duplicate account instead) */
@@ -720,7 +733,7 @@ function setupBanner() {
   if (!isAdmin() || !sv) return "";
   if (sv.version < NEED_VERSION) return "The Supabase function is older than this page, so Reconnect and Insights are switched off. Redeploy supabase/functions/claude-usage, then reload.";
   const st = sv.setup || {};
-  if (st.reconnect === false || st.history === false || st.report === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
+  if (st.reconnect === false || st.history === false || st.report === false || st.personal === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
   return "";
 }
 function errorHtml(a) {
@@ -781,7 +794,7 @@ async function load(force) {
     const data = await call("list", force ? { force: true } : {});
     state.accounts = Array.isArray(data.accounts) ? data.accounts : [];
     state.now = data.now || null;
-    if (data.role === "admin" || data.role === "viewer") state.role = data.role;
+    if (data.role === "admin" || data.role === "viewer" || data.role === "owner") state.role = data.role;
     state.server = { version: Number(data.version) || 1, setup: data.setup || null };
     if (prefsTimer == null) state.prefs = data.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs) ? data.prefs : {};
     state.lastRefresh = Date.now();
@@ -839,6 +852,18 @@ $("content").addEventListener("click", async (ev) => {
       else if (e.key === "Escape") { e.preventDefault(); finish(false); }
     });
     inp.addEventListener("blur", () => finish(false));
+    return;
+  }
+  if (act === "personal") {
+    const a = state.accounts.find((x) => x.id === id);
+    if (!a || !isOwner()) return;
+    btn.disabled = true;
+    try {
+      await call("set_meta", { id, personal: !a.personal });
+      a.personal = !a.personal;
+      toast(a.personal ? (a.name || "Account") + " is now personal: only your owner key sees it." : (a.name || "Account") + " is now shared with everyone who has access.");
+      render();
+    } catch (e) { btn.disabled = false; handleErr(e); }
     return;
   }
   if (act === "remove") {
@@ -1002,13 +1027,14 @@ function setReconnect(a) {
   $("authLbl").textContent = r ? "1. Sign in again" : "2. Authorize account";
   $("codeLbl").textContent = r ? "2. Paste the code" : "3. Paste the code";
   $("reconNote").hidden = !r;
+  $("personalStep").hidden = r || !isOwner();
   if (r) $("reconNote").textContent = "Sign in as " + (a.email || "the same account") + ". The card keeps its name, position and usage history.";
 }
 function openAdd() {
   setReconnect(null);
   $("provider").value = "claude";
   resetProvider();
-  $("accName").value = ""; $("accCode").value = "";
+  $("accName").value = ""; $("accCode").value = ""; $("accPersonal").checked = false;
   $("dlgErr").textContent = ""; $("dlgBusy").hidden = true; $("fallback").hidden = true;
   $("addDlg").showModal();
 }
@@ -1063,7 +1089,7 @@ async function pollCodex() {
   codexPolling = true;
   const attempt = codexAttempt, generation = signGeneration;
   try {
-    const r = await call("codex_finish", { name: $("accName").value.trim(), id: attempt, account_id: reconnectId });
+    const r = await call("codex_finish", { name: $("accName").value.trim(), id: attempt, account_id: reconnectId, personal: personalChosen() });
     if (generation !== signGeneration || (r && r.pending)) return;
     finishDialog(r);
   } catch (e) {
@@ -1073,6 +1099,7 @@ async function pollCodex() {
     $("dlgErr").textContent = e.message;
   } finally { codexPolling = false; }
 }
+function personalChosen() { return !reconnectId && isOwner() && $("accPersonal").checked; }
 function finishDialog(r) {
   const wasReconnect = !!reconnectId;
   stopCodexPoll();
@@ -1097,8 +1124,9 @@ async function save() {
   try {
     $("provider").disabled = $("signBtn").disabled = true;
     const name = $("accName").value.trim();
-    const r = codex ? await call("codex_finish", { name, id: codexAttempt, account_id: reconnectId })
-                    : await call("finish", { name, code, account_id: reconnectId });
+    const personal = personalChosen();
+    const r = codex ? await call("codex_finish", { name, id: codexAttempt, account_id: reconnectId, personal })
+                    : await call("finish", { name, code, account_id: reconnectId, personal });
     if (r && r.pending) { $("dlgErr").textContent = "Not approved yet. Enter the code on OpenAI's page and approve; this dialog finishes by itself."; return; }
     state.saving = false;
     finishDialog(r);
@@ -1575,7 +1603,7 @@ $("shareDlg").addEventListener("close", disarmShare);
   if (m) {
     try {
       const r = await call("ping", {}, k);
-      state.role = r && r.role === "viewer" ? "viewer" : "admin";
+      state.role = roleOf(r);
     } catch (e) {
       if (e.status === 401) { lock("Wrong key"); return; }
       state.key = null; showGate(e.message); return;

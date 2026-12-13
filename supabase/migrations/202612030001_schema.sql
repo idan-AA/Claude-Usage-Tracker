@@ -10,6 +10,7 @@ create table if not exists public.claude_usage_config (
   seal_key      text    not null,                 -- base64 of 32 random bytes; encrypts stored tokens (AES-256-GCM)
   dashboard_key text    not null,                 -- admin key, sent as the x-dashboard-key header
   view_key      text    not null,                 -- view-only key, can be rotated from the dashboard
+  owner_key     text,                             -- owner key: admin rights plus personal accounts, which nobody else sees
   public_view   boolean not null default false,   -- true = anyone without a key gets view-only access
   prefs         jsonb   not null default '{}'::jsonb,
   created_at    timestamptz not null default now()
@@ -18,6 +19,7 @@ create table if not exists public.claude_usage_config (
 alter table public.claude_usage_config add column if not exists view_key    text;
 alter table public.claude_usage_config add column if not exists public_view boolean not null default false;
 alter table public.claude_usage_config add column if not exists prefs       jsonb   not null default '{}'::jsonb;
+alter table public.claude_usage_config add column if not exists owner_key   text;
 
 -- First install only: generate the keys. Existing rows are left untouched.
 insert into public.claude_usage_config (id, seal_key, dashboard_key, view_key)
@@ -33,6 +35,11 @@ update public.claude_usage_config
    set view_key = encode(extensions.gen_random_bytes(18), 'hex')
  where view_key is null;
 alter table public.claude_usage_config alter column view_key set not null;
+
+-- Owner key, generated once. Get it with: select owner_key from claude_usage_config;
+update public.claude_usage_config
+   set owner_key = encode(extensions.gen_random_bytes(24), 'hex')
+ where owner_key is null;
 
 -- One row per connected account. Tokens are stored encrypted with seal_key.
 create table if not exists public.claude_usage_accounts (
@@ -66,6 +73,7 @@ alter table public.claude_usage_accounts add column if not exists last_snapshot_
 alter table public.claude_usage_accounts add column if not exists last_raw_at      timestamptz;                   -- last time the raw usage response was kept
 alter table public.claude_usage_accounts add column if not exists team             text not null default '';      -- for grouping in Insights
 alter table public.claude_usage_accounts add column if not exists monthly_cost     numeric;                       -- what the subscription costs per month, for cost figures
+alter table public.claude_usage_accounts add column if not exists personal         boolean not null default false; -- only the owner key sees it, its history and its stats
 
 do $$
 begin
@@ -115,6 +123,12 @@ create table if not exists public.claude_usage_history (
   usage         jsonb                                     -- raw usage response, for anything the flattening misses
 );
 alter table public.claude_usage_history add column if not exists plan text not null default '';
+-- Copied from the account when the row is written (and updated when the account is switched), so a
+-- personal account's history stays private even after the account is removed.
+alter table public.claude_usage_history add column if not exists personal boolean not null default false;
+update public.claude_usage_history h set personal = true
+  from public.claude_usage_accounts a
+ where a.id = h.account_id and a.personal and not h.personal;
 
 create index if not exists claude_usage_history_account_idx on public.claude_usage_history (account_id, taken_at);
 create index if not exists claude_usage_history_taken_idx   on public.claude_usage_history (taken_at);
@@ -155,6 +169,7 @@ revoke all on public.claude_usage_windows        from anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Insights report for one time range, as JSON. Used by the History view.
+-- Personal accounts' history is left out unless p_personal is true (only for the owner key).
 -- Usage is measured in "points": percentage points of a limit used. 100 weekly
 -- points = one account's whole weekly limit. A point is counted when a limit's %
 -- goes up between two checks (or from 0 after the limit resets).
@@ -164,8 +179,9 @@ revoke all on public.claude_usage_windows        from anon, authenticated;
 --   surfaces  points per surface (Claude Code, chat, ...); other = model and app limits
 --   events    each stretch of time an account sat at a limit
 --   windows   each limit window that ended in the range, with its peak and when it hit 100%
+drop function if exists public.claude_usage_report(timestamptz, timestamptz, text, boolean);
 create or replace function public.claude_usage_report(
-  p_since timestamptz, p_until timestamptz, p_tz text default 'UTC', p_summary boolean default false
+  p_since timestamptz, p_until timestamptz, p_tz text default 'UTC', p_summary boolean default false, p_personal boolean default false
 ) returns jsonb
 language sql stable
 set search_path = public
@@ -178,6 +194,7 @@ m as (
     from public.claude_usage_history h
    cross join lateral jsonb_array_elements(h.meters) x
    where h.taken_at >= p_since - interval '2 days' and h.taken_at < p_until
+     and (p_personal or not h.personal)
 ),
 d as (
   select m.*, lag(t) over w as pt, lag(p) over w as pp, lag(r) over w as pr, lag(c) over w as pc
@@ -247,11 +264,12 @@ names as (
   select distinct on (account_id) account_id as a, account_name as n, provider as pr, plan
     from public.claude_usage_history
    where taken_at >= p_since - interval '2 days' and taken_at < p_until
+     and (p_personal or not personal)
    order by account_id, taken_at desc
 )
 select jsonb_build_object(
   'since', p_since, 'until', p_until, 'tz', p_tz,
-  'first_at', (select min(taken_at) from public.claude_usage_history),
+  'first_at', (select min(taken_at) from public.claude_usage_history where p_personal or not personal),
   'snapshots', (select count(distinct (a, t)) from dd),
   'names', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n, 'pr', pr, 'plan', plan)), '[]') from names),
   'totals', (select coalesce(jsonb_agg(jsonb_build_object(
@@ -275,8 +293,8 @@ select jsonb_build_object(
 );
 $fn$;
 
-revoke all on function public.claude_usage_report(timestamptz, timestamptz, text, boolean) from public, anon, authenticated;
-grant execute on function public.claude_usage_report(timestamptz, timestamptz, text, boolean) to service_role;
+revoke all on function public.claude_usage_report(timestamptz, timestamptz, text, boolean, boolean) from public, anon, authenticated;
+grant execute on function public.claude_usage_report(timestamptz, timestamptz, text, boolean, boolean) to service_role;
 
 -- ---------------------------------------------------------------------------
 -- Every 5 minutes, ask the edge function to check every account. This records
