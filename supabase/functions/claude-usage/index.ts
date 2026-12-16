@@ -13,7 +13,7 @@ const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
 // Bump when the page needs something new from this function; the page warns when they don't match.
-const VERSION = 3;
+const VERSION = 4;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -359,7 +359,10 @@ async function codexUsage(acc: any) {
 
 // Usage history: one row per account per check (every 5 minutes from pg_cron), with each limit flattened to
 // { key, label, kind, percent, resets_at }. kind is session (5-hour), weekly (the main weekly limit),
-// surface (where weekly usage went: Claude Code, chat, ...), extra (paid extra usage) or other (model or app limits).
+// surface (weekly points per product: Claude Code, chat, ...; of_limit marks rows that hold points rather than a share),
+// model (weekly points used by a model that has its own cap, e.g. Fable), extra (paid extra usage credits),
+// spend (usage credits in dollars, used_usd) or other (model or app limits).
+// Precise percents are used when the provider gives them, so point totals are not rounded on every check.
 // When nothing changed since the last row, a new row is only written every IDLE_SNAPSHOT_MS, to save space.
 const SNAPSHOT_MS = 4 * 60_000;
 const IDLE_SNAPSHOT_MS = 30 * 60_000;
@@ -386,24 +389,46 @@ function meterRows(usage: any) {
     out.push({ key, label, kind, percent: p, resets_at: typeof r === "string" ? r : null, ...(extra || {}) });
   };
   for (const [k, v] of Object.entries(usage)) {
-    if (k === "extra_usage" || k === "seven_day_breakdown" || k === "limits") continue;
+    // Only the documented limits: the response also carries unreleased fields under codenames (harbor_lantern, ...).
+    if (!/^(five_hour|seven_day(_[a-z_]+)?)$/.test(k) || k === "seven_day_breakdown") continue;
     const m = v as any;
     if (!m || typeof m !== "object" || !isNum(m.utilization)) continue;
     const label = k === "five_hour" ? "Session (5-hour)" : k === "seven_day" ? "Weekly / all models" : k.startsWith("seven_day_") ? "Weekly / " + humanize(k.slice(10)) : humanize(k);
-    push(k, label, k === "five_hour" ? "session" : k === "seven_day" ? "weekly" : "other", m.utilization, m.resets_at);
+    push(k, label, k === "five_hour" ? "session" : k === "seven_day" ? "weekly" : "other", isNum(m.utilization_precise) ? m.utilization_precise : m.utilization, m.resets_at);
   }
-  for (const l of Array.isArray(usage.limits) ? usage.limits : []) {
+  const limits = Array.isArray(usage.limits) ? usage.limits : [];
+  const scopeName = (l: any) => {
+    const s = l && l.scope && typeof l.scope === "object" ? l.scope : {};
+    return String(s.model?.display_name || s.surface?.display_name || (typeof s.surface === "string" ? s.surface : "") || "");
+  };
+  for (const l of limits) {
     if (!l || typeof l !== "object") continue;
-    const s = l.scope && typeof l.scope === "object" ? l.scope : {};
-    const sl = String(s.model?.display_name || s.surface?.display_name || (typeof s.surface === "string" ? s.surface : "") || "");
-    if (l.kind === "five_hour") push("five_hour", "Session (5-hour)", "session", l.percent, l.resets_at);
-    else if (l.kind === "weekly_all") push("seven_day", "Weekly / all models", "weekly", l.percent, l.resets_at);
-    else if (l.kind === "weekly_scoped") push("scoped:" + (sl || "Scoped"), "Weekly / " + (sl || "Scoped"), "other", l.percent, l.resets_at);
-    else push(`limit:${l.kind || ""}:${sl}`, humanize(String(l.kind || "limit")) + (sl ? " / " + sl : ""), "other", l.percent, l.resets_at);
+    const sl = scopeName(l);
+    const p = isNum(l.percent_precise) ? l.percent_precise : l.percent;
+    if (l.kind === "five_hour" || l.kind === "session") push("five_hour", "Session (5-hour)", "session", p, l.resets_at);
+    else if (l.kind === "weekly_all") push("seven_day", "Weekly / all models", "weekly", p, l.resets_at);
+    else if (l.kind === "weekly_scoped") push("scoped:" + (sl || "Scoped"), "Weekly / " + (sl || "Scoped"), "other", p, l.resets_at);
+    else push(`limit:${l.kind || ""}:${sl}`, humanize(String(l.kind || "limit")) + (sl ? " / " + sl : ""), "other", p, l.resets_at);
+  }
+  // Weekly points used by each model that has its own cap: its % of that cap times the cap's share of the weekly limit.
+  const weeklyReset = usage.seven_day?.resets_at;
+  for (const sh of Array.isArray(usage.weekly_scoped_shares) ? usage.weekly_scoped_shares : []) {
+    const l = sh && isNum(sh.limit_index) ? limits[sh.limit_index] : null;
+    if (!l) continue;
+    const sl = scopeName(l) || "Scoped";
+    const lp = isNum(l.percent_precise) ? l.percent_precise : l.percent;
+    const pts = isNum(lp) && isNum(sh.allowance_percent_of_weekly) ? lp * sh.allowance_percent_of_weekly / 100 : sh.used_percent_of_weekly;
+    if (isNum(pts)) push("model:" + sl.toLowerCase(), sl, "model", Math.round(pts * 100) / 100, typeof weeklyReset === "string" ? weeklyReset : l.resets_at);
   }
   const bd = usage.seven_day_breakdown;
   for (const r of bd && Array.isArray(bd.rows) ? bd.rows : []) {
-    if (r && isNum(r.percent)) push("surface:" + String(r.key || r.display_name || "other"), String(r.display_name || humanize(String(r.key || "Other"))), "surface", r.percent, usage.seven_day?.resets_at);
+    // percent is the product's share of usage; percent_of_limit is the weekly points it used, which is what we count.
+    if (r && isNum(r.percent_of_limit)) push("surface:" + String(r.key || r.display_name || "other"), String(r.display_name || humanize(String(r.key || "Other"))), "surface", r.percent_of_limit, weeklyReset, { of_limit: true });
+  }
+  const sp = usage.spend;
+  if (sp && typeof sp === "object" && sp.used && isNum(sp.used.amount_minor)) {
+    const usd = sp.used.amount_minor / Math.pow(10, isNum(sp.used.exponent) ? sp.used.exponent : 2);
+    if (usd > 0 || sp.enabled === true) push("spend", "Usage credits ($)", "spend", isNum(sp.percent) ? sp.percent : 0, null, { used_usd: usd });
   }
   const x = usage.extra_usage;
   if (x && typeof x === "object" && x.is_enabled === true) {
@@ -419,7 +444,7 @@ async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unkno
   if (since < SNAPSHOT_MS) return;
   const meters = meterRows(usage);
   if (!meters.length) return;
-  const sig = JSON.stringify(meters.map((m) => [m.key, m.percent, m.resets_at, m.used_credits ?? null]));
+  const sig = JSON.stringify(meters.map((m) => [m.key, m.percent, m.resets_at, m.used_credits ?? null, m.used_usd ?? null]));
   if (sig === acc.last_snapshot_sig && since < IDLE_SNAPSHOT_MS) return;
   const rawDue = !acc.last_raw_at || Date.now() - new Date(acc.last_raw_at).getTime() >= RAW_EVERY_MS;
   const { error } = await db.from("claude_usage_history").insert({
@@ -538,6 +563,10 @@ async function history(daysIn: unknown, tzIn: unknown, role: Role) {
   if (cur.error) throw new Error("History report is not set up yet: run the database script again. (" + cur.error.message + ")");
   const { data: all } = await db.from("claude_usage_accounts").select("*");
   const accs = (all || []).filter((a) => canSee(role, a));
+  // Dollar figures (usage credits spent) are costs, which only admins and the owner see.
+  if (!canEdit(role)) for (const r of [cur.data, prev.error ? null : prev.data]) {
+    for (const k of ["totals", "daily"]) for (const x of (r && Array.isArray(r[k]) ? r[k] : [])) delete x.u;
+  }
   return {
     days, tz, now: iso(now), version: VERSION, report: cur.data, previous: prev.error ? null : prev.data,
     accounts: accs.map((a) => ({ id: a.id, name: a.name, provider: a.provider, team: a.team || "", monthly_cost: !canEdit(role) || a.monthly_cost == null ? null : Number(a.monthly_cost), plan: publicView(a).plan, personal: !!a.personal })),

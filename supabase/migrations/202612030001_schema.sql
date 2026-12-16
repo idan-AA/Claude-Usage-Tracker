@@ -142,7 +142,8 @@ select h.id as snapshot_id, h.account_id, h.provider, h.account_name, h.account_
        m->>'key' as meter_key, m->>'label' as label, m->>'kind' as meter_kind,
        (m->>'percent')::numeric as percent,
        nullif(m->>'resets_at', '')::timestamptz as resets_at,
-       (m->>'used_credits')::numeric as used_credits
+       (m->>'used_credits')::numeric as used_credits,
+       (m->>'used_usd')::numeric as used_usd
   from public.claude_usage_history h
  cross join lateral jsonb_array_elements(h.meters) m;
 
@@ -173,12 +174,14 @@ revoke all on public.claude_usage_windows        from anon, authenticated;
 -- Usage is measured in "points": percentage points of a limit used. 100 weekly
 -- points = one account's whole weekly limit. A point is counted when a limit's %
 -- goes up between two checks (or from 0 after the limit resets).
---   totals    per account: weekly/session points, extra-usage credits, active and blocked minutes, limits hit
+-- Product rows (kind surface) only count when they hold weekly points (of_limit); older rows held a share and are skipped.
+--   totals    per account: weekly/session points, extra-usage credits, usage credits in dollars (u), active and blocked minutes, limits hit
 --   daily     the same per local day
 --   heat      weekly/session points by weekday (1 = Monday) and local hour
---   surfaces  points per surface (Claude Code, chat, ...); other = model and app limits
+--   surfaces  points per product (Claude Code, chat, ...), per capped model (kind model, e.g. Fable); other = model and app limits
 --   events    each stretch of time an account sat at a limit
 --   windows   each limit window that ended in the range, with its peak and when it hit 100%
+--             (kind model: the most weekly points a capped model used in that weekly window)
 drop function if exists public.claude_usage_report(timestamptz, timestamptz, text, boolean);
 create or replace function public.claude_usage_report(
   p_since timestamptz, p_until timestamptz, p_tz text default 'UTC', p_summary boolean default false, p_personal boolean default false
@@ -190,14 +193,15 @@ with
 m as (
   select h.account_id as a, h.taken_at as t, x->>'key' as k, x->>'label' as l, x->>'kind' as kind,
          (x->>'percent')::numeric as p, nullif(x->>'resets_at', '')::timestamptz as r,
-         (x->>'used_credits')::numeric as c, (x->>'minutes')::int as mins
+         (x->>'used_credits')::numeric as c, (x->>'used_usd')::numeric as u, (x->>'minutes')::int as mins
     from public.claude_usage_history h
    cross join lateral jsonb_array_elements(h.meters) x
    where h.taken_at >= p_since - interval '2 days' and h.taken_at < p_until
      and (p_personal or not h.personal)
+     and (x->>'kind' is distinct from 'surface' or (x->>'of_limit')::boolean is true)
 ),
 d as (
-  select m.*, lag(t) over w as pt, lag(p) over w as pp, lag(r) over w as pr, lag(c) over w as pc
+  select m.*, lag(t) over w as pt, lag(p) over w as pp, lag(r) over w as pr, lag(c) over w as pc, lag(u) over w as pu
     from m window w as (partition by a, k order by t)
 ),
 dd as (
@@ -205,7 +209,8 @@ dd as (
          case when pt is null or p is null then null
               when (r is null and pr is null) or abs(extract(epoch from (r - pr))) < 600 then greatest(p - coalesce(pp, 0), 0)
               else p end as dp,
-         case when pc is null or c is null then null when c >= pc then c - pc else c end as dc
+         case when pc is null or c is null then null when c >= pc then c - pc else c end as dc,
+         case when pu is null or u is null then null when u >= pu then u - pu else u end as du
     from d
    where t >= p_since
 ),
@@ -229,7 +234,7 @@ s3 as (
 pts as (
   select a, (t at time zone p_tz)::date as day,
          sum(dp) filter (where kind = 'weekly') as w, sum(dp) filter (where kind = 'session') as sp,
-         sum(dc) filter (where kind = 'extra') as x
+         sum(dc) filter (where kind = 'extra') as x, sum(du) filter (where kind = 'spend') as u
     from dd group by a, day
 ),
 mns as (
@@ -239,7 +244,7 @@ mns as (
 ),
 daily as (
   select coalesce(pts.a, mns.a) as a, coalesce(pts.day, mns.day) as day,
-         coalesce(w, 0) as w, coalesce(sp, 0) as s, coalesce(x, 0) as x, coalesce(act, 0) as act, coalesce(blk, 0) as blk
+         coalesce(w, 0) as w, coalesce(sp, 0) as s, coalesce(x, 0) as x, coalesce(u, 0) as u, coalesce(act, 0) as act, coalesce(blk, 0) as blk
     from pts full join mns on pts.a = mns.a and pts.day = mns.day
 ),
 win as (
@@ -247,44 +252,46 @@ win as (
          to_timestamp(round(extract(epoch from r) / 600) * 600) as e, max(mins) as mins,
          max(p) as peak, min(t) as f, max(t) as la, count(*) as n, min(t) filter (where p >= 100) as hit
     from m
-   where r is not null and kind in ('session', 'weekly', 'other')
+   where r is not null and kind in ('session', 'weekly', 'other', 'model')
    group by a, k, to_timestamp(round(extract(epoch from r) / 600) * 600)
 ),
 win_in as (
   select * from win where e >= p_since and e < p_until + interval '8 days'
 ),
 tot as (
-  select a, sum(w) as w, sum(s) as s, sum(x) as x, sum(act) as act, sum(blk) as blk from daily group by a
+  select a, sum(w) as w, sum(s) as s, sum(x) as x, sum(u) as u, sum(act) as act, sum(blk) as blk from daily group by a
 ),
+-- A limit counts as hit in the range when it reached 100% inside the range, also in a window that has not reset yet.
 hits as (
   select a, count(*) filter (where kind = 'session') as hs, count(*) filter (where kind = 'weekly') as hw
-    from win_in where peak >= 100 and e <= p_until group by a
+    from win where hit >= p_since and hit < p_until group by a
 ),
 names as (
-  select distinct on (account_id) account_id as a, account_name as n, provider as pr, plan
+  select distinct on (account_id) account_id as a, account_name as n, provider as pr, plan, taken_at as last
     from public.claude_usage_history
    where taken_at >= p_since - interval '2 days' and taken_at < p_until
      and (p_personal or not personal)
    order by account_id, taken_at desc
 )
 select jsonb_build_object(
+  'v', 3,
   'since', p_since, 'until', p_until, 'tz', p_tz,
   'first_at', (select min(taken_at) from public.claude_usage_history where p_personal or not personal),
   'snapshots', (select count(distinct (a, t)) from dd),
-  'names', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n, 'pr', pr, 'plan', plan)), '[]') from names),
+  'names', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n, 'pr', pr, 'plan', plan, 'last', last)), '[]') from names),
   'totals', (select coalesce(jsonb_agg(jsonb_build_object(
-               'a', tot.a, 'w', round(tot.w, 2), 's', round(tot.s, 2), 'x', round(tot.x, 2), 'act', round(tot.act), 'blk', round(tot.blk),
+               'a', tot.a, 'w', round(tot.w, 2), 's', round(tot.s, 2), 'x', round(tot.x, 2), 'u', round(tot.u, 2), 'act', round(tot.act), 'blk', round(tot.blk),
                'hs', coalesce(hits.hs, 0), 'hw', coalesce(hits.hw, 0))), '[]')
                from tot left join hits on hits.a = tot.a),
   'daily', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object(
-               'a', a, 'd', day, 'w', round(w, 2), 's', round(s, 2), 'x', round(x, 2), 'act', round(act), 'blk', round(blk)) order by day), '[]') from daily) end,
+               'a', a, 'd', day, 'w', round(w, 2), 's', round(s, 2), 'x', round(x, 2), 'u', round(u, 2), 'act', round(act), 'blk', round(blk)) order by day), '[]') from daily) end,
   'heat', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'dow', dow, 'h', h, 'w', round(w, 2), 's', round(sp, 2))), '[]') from (
                select a, extract(isodow from t at time zone p_tz)::int as dow, extract(hour from t at time zone p_tz)::int as h,
                       coalesce(sum(dp) filter (where kind = 'weekly'), 0) as w, coalesce(sum(dp) filter (where kind = 'session'), 0) as sp
                  from dd group by 1, 2, 3) q where w > 0 or sp > 0) end,
   'surfaces', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'k', k, 'l', l, 'kind', kind, 'p', round(p, 2))), '[]') from (
                select a, k, kind, (array_agg(l order by t desc))[1] as l, sum(dp) as p
-                 from dd where kind in ('surface', 'other') group by a, k, kind) q where p > 0) end,
+                 from dd where kind in ('surface', 'model', 'other') group by a, k, kind) q where p > 0) end,
   'events', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'start', st, 'end', en, 'min', round(mn), 'l', l) order by st desc), '[]') from (
                select a, min(t) as st, max(t + span_next::float8 * interval '1 minute') as en, sum(span_next) as mn, (array_agg(top_l order by t))[1] as l
                  from s3 where blocked group by a, grp) q) end,

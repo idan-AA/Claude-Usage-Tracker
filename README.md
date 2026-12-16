@@ -35,22 +35,28 @@ Keep the owner key to yourself. Anyone who has it sees your personal accounts.
 
 ## Insights (usage history)
 
-Every 5 minutes a `pg_cron` job asks the function to check every account and writes a snapshot to `claude_usage_history`: every limit's %, when it resets, the Claude Code / chat / Cowork split, model limits, and extra-usage credits. Rows where nothing changed are written every 30 minutes instead, and the raw usage response is kept once an hour, to save space.
+Every 5 minutes a `pg_cron` job asks the function to check every account and writes a snapshot to `claude_usage_history`: every limit's % (precise, not rounded), when it resets, weekly points per product (Claude Code / chat / Cowork), Fable's weekly points, model and app limits, extra-usage credits and usage credits in dollars. Rows where nothing changed are written every 30 minutes instead, and the raw usage response is kept once an hour, to save space.
 
 The **Insights** button turns this into, for any range and for all accounts, one team or one account:
 
-- plain-language findings: accounts that need more room or are underused, what to rebalance, busiest hours, unused spend
-- capacity used, hours blocked by limits, limits hit, active hours, each compared with the previous period
-- with monthly prices entered under **Costs & teams**: cost for the period, cost per weekly limit used, and spend on unused capacity
-- usage and blocked hours per day, and a weekday by hour map of when the team works
-- per account: share of usage, average and peak week, blocked hours, limits hit, sessions, how far into a session the 5-hour limit is hit, cost, trend and a suggestion
-- where usage goes by product, model and app limits, a week-by-week table, and every stretch an account was blocked
+- **What the data says:** accounts that need more room or are underused, a rebalance tip (only when one account was blocked while another on the same provider ended that same week under the underused threshold), unused spend, Fable's share and Fable limit hits, the busiest hours, where usage goes
+- **Five figures**, each compared with the previous period: % of weekly capacity used, hours blocked, weekly limits hit, Fable's share of weekly usage, and cost for the period (admins only; includes usage credits)
+- **By account:** share of usage, average and current week, blocked hours, weekly limits hit, Fable share, trend and a suggestion. 5-hour columns appear only when an account in view has a 5-hour limit.
+- **More detail**, below the table: more figures, usage and blocked hours per day, a weekday by hour map, models (Fable vs all other models, and the Fable limit), where usage goes by product, other model and app limits, a week-by-week table, and every stretch an account was blocked
 
-**Export CSV** downloads the account summary, daily usage, usage by weekday and hour, every limit window, or every blocked stretch. Usage is measured in points: percentage points of a limit, so 100 weekly points is one account's whole weekly limit. For your own SQL, call `claude_usage_report(since, until, time_zone)` or use the views `claude_usage_windows` and `claude_usage_history_meters`. Removing an account keeps its history. View-only links can open Insights but never see costs.
+Claude reports Fable on its own because Fable has its own weekly limit (a share of the overall one). It does not report Sonnet, Haiku or Opus one by one, so those are shown together as "Other models". A full Fable limit does not count as blocked, because other models keep working. Blocked means the 5-hour or weekly limit is at 100%.
+
+Under **Costs & teams** an admin sets each subscription's monthly price, teams, and when the suggestions say **Underused** (default: under 30% of the weekly limit on average) and **Needs more** (default: blocked 2 hours or more a week; a weekly limit hit always counts). The thresholds apply for everyone.
+
+**Export CSV** downloads the account summary (including the columns not shown in the table: peak week, active hours, cost per week used), daily usage, usage by weekday and hour, every limit window, or every blocked stretch. Usage is measured in points: percentage points of a limit, so 100 weekly points is one account's whole weekly limit. For your own SQL, call `claude_usage_report(since, until, time_zone)` or use the views `claude_usage_windows` and `claude_usage_history_meters`. Removing an account keeps its history; its capacity counts only for the time it was tracked. View-only links can open Insights but never see costs or dollar figures. Terms are defined in `GLOSSARY.md`.
+
+### Fixing history recorded before function version 4
+
+Before version 4 the product rows held each product's *share* of usage instead of its weekly points, and Fable's share was not recorded. `supabase/migrations/202612160001_backfill_product_points.sql` rebuilds both from the hourly raw responses. Run its step 1 to see how many rows will change, then step 2, then step 3 (which should report 0). Older product figures that have no raw response are left out of Insights rather than shown wrong.
 
 ## Deploying
 
-1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor. It is the full schema: it creates the tables and history views, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
+1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor (then, once, the backfill above). It is the full schema: it creates the tables and history views, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.
 3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html` and `_headers` (security headers).
 
