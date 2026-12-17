@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  TEST_KEY, makeEnv, useSample, startServer, runReporter, runHookFor, assertPost, assertValidBatch,
+  SAMPLES, TEST_KEY, makeEnv, useSample, startServer, runReporter, runHookFor, assertPost, assertValidBatch,
   makeTranscript, putTranscript, readState, sweepEnv, postedIds,
 } from "./helpers.mjs";
 
@@ -299,4 +299,42 @@ test("B13 the min rule: a later date does not move the saved starting date forwa
   const first = readState(e).backfillSince;
   assert.equal((await backfill(e, ymd(2 * DAY))).code, 0);
   assert.equal(readState(e).backfillSince, first);
+});
+
+test("A8 a backfill after a run with no account file sends the :e Conversation and does not count it as already reported", async (t) => {
+  const { server, e } = await sweepEnv(t, { accountFile: null });
+  const cwd = path.join(e.root, "work", "p1");
+  const mk = (id) => makeTranscript({ sessionId: id, cwd, requests: [{ id: id + "-1", at: "2026-03-10T09:00:00.000Z" }] });
+  const cur = putTranscript(e, { id: "conv-a8-cur", text: mk("conv-a8-cur"), ageMs: 700000 });
+  putTranscript(e, { id: "conv-a8-swept", folder: "C--work-two", text: mk("conv-a8-swept"), ageMs: 600000 });
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  assert.match(JSON.stringify(readState(e)), /:e0"/);
+  fs.copyFileSync(path.join(SAMPLES, "claude.json"), path.join(e.claudeDir, ".claude.json"));
+  const r = await backfill(e, ymd(2 * DAY));
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Found 2 transcripts to report .*; 0 already reported;/);
+  assert.deepEqual(allIds(server).sort(), ["conv-a8-cur", "conv-a8-swept"]);
+  assert.match(r.stdout, /Done\. 2 Conversations sent/);
+  assert.doesNotMatch(JSON.stringify(readState(e)), /:e/);
+});
+
+test("A9 a transcript with no recorded Account: requests before the install time are left out and backfill says so", async (t) => {
+  const { server, e } = await sweepEnv(t, { installedAt: "2026-03-10T09:03:00.000Z" });
+  const cwd = path.join(e.root, "work", "p1");
+  const text = makeTranscript({
+    sessionId: "conv-a9", cwd, owner: null,
+    requests: [{ id: "a9-1", at: "2026-03-10T09:00:00.000Z" }, { id: "a9-2", at: "2026-03-10T09:05:00.000Z" }],
+  });
+  putTranscript(e, { id: "conv-a9", text, ageMs: 600000 });
+  const r = await backfill(e, ymd(2 * DAY));
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stdout.split("\n").includes("1 Conversations had requests from before install with no recorded Account; they are left out (see the README)."), r.stdout);
+  assert.doesNotMatch(r.stdout, /had requests left out \(dates out of range/);
+  assert.equal(server.requests.length, 1);
+  assertPost(server.requests[0]);
+  const c = server.requests[0].body.conversations[0];
+  assert.equal(c.rows.length, 1);
+  assert.equal(c.rows[0].requests, 1);
+  assert.equal(c.rows[0].first_at, "2026-03-10T09:05:00.000Z");
 });

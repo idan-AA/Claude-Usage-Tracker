@@ -17,6 +17,7 @@
 //   node claude-usage-reporter.mjs                       hook run: hook JSON on stdin (what Claude Code does)
 //   node claude-usage-reporter.mjs --dry-run [--transcript <path>] [--session-id <id>] [--cwd <dir>]
 //                                                        print exactly what would be sent, send nothing
+//   node claude-usage-reporter.mjs --dry-run --sweep     print what the next run's catch-up would send, send and write nothing
 //   node claude-usage-reporter.mjs install --endpoint <url> --key <key> [--machine <name>] [--node <path>] [--no-check]
 //   node claude-usage-reporter.mjs backfill --since <YYYY-MM-DD> [--dry-run]
 //                                                        send every Conversation changed on or after that date, in batches
@@ -65,6 +66,7 @@ Usage:
                                                         on other transcripts that changed since they were last reported.
   node claude-usage-reporter.mjs --dry-run [--transcript <path>] [--session-id <id>] [--cwd <dir>]
                                                         Print the exact report and send nothing.
+  node claude-usage-reporter.mjs --dry-run --sweep      Print what the next run's catch-up would send. Sends and writes nothing.
   node claude-usage-reporter.mjs install --endpoint <url> --key <Reporter key> [--machine <name>] [--node <path>] [--no-check]
                                                         Add the Stop and SessionEnd hooks.
   node claude-usage-reporter.mjs backfill --since <YYYY-MM-DD> [--dry-run]
@@ -236,7 +238,7 @@ function resolveEmails(requests, accountSettings, fallbackFromMs = null) {
   // The signed-in email stands in only when it is not known to be another Account than the one the transcript recorded.
   const signedIn = (uuid) => (typeof uuid !== "string" || oauthUuid === null || oauthUuid === uuid ? oauth : null);
   for (const r of requests) {
-    if (r.accountUuid === null && fallbackFromMs !== null && r.at < fallbackFromMs) { r.email = null; continue; }
+    if (r.accountUuid === null && fallbackFromMs !== null && r.at < fallbackFromMs) { r.email = null; r.cutoff = true; continue; }
     r.email = known(r.accountUuid) || signedIn(r.accountUuid);
   }
 }
@@ -289,9 +291,10 @@ function machineName(config) {
 // ---------------------------------------------------------------- building the report (M8, P4, P5, P6, I-5)
 
 const NO_EMAIL = "no email";
+const CUTOFF_NOTE = /^\d+ requests skipped \(no Account recorded and made before/;
 
-// Returns { conversation, notes }. conversation is null when nothing can be sent. notes: texts after "<id>: " in the log,
-// or NO_EMAIL.
+// Returns { conversation, notes, cutoff }. conversation is null when nothing can be sent. notes: texts after "<id>: " in the
+// log, or NO_EMAIL. cutoff: requests left out only because no Account was recorded and they predate the install time.
 function buildConversation({ id, project, machine, version, requests, erroredToolUseIds, now }) {
   const notes = [];
   const tomorrow = new Date(now + 86400000).toISOString().slice(0, 10);
@@ -303,12 +306,16 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
     kept.push({ ...r, day });
   }
   if (skipped) notes.push(`${skipped} requests skipped (dated before 2025-01-01, after tomorrow, or in the future)`);
-  if (!kept.length) return { conversation: null, notes };
-  // A request whose Account has no known email is left out rather than charged to another Account.
-  const noEmail = kept.filter((r) => !r.email).length;
-  if (noEmail === kept.length) { notes.push(NO_EMAIL); return { conversation: null, notes }; }
-  if (noEmail) {
-    notes.push(`${noEmail} requests skipped (their Account's email is not known on this Machine)`);
+  if (!kept.length) return { conversation: null, notes, cutoff: 0 };
+  // A request whose Account has no known email is left out rather than charged to another Account. Requests with no recorded
+  // Account made before the install time (r.cutoff) are counted apart from the ones whose recorded Account is unknown.
+  const withoutEmail = kept.filter((r) => !r.email);
+  const cutoff = withoutEmail.filter((r) => r.cutoff).length;
+  const noEmail = withoutEmail.length - cutoff;
+  if (withoutEmail.length === kept.length) { notes.push(NO_EMAIL); return { conversation: null, notes, cutoff }; }
+  if (cutoff) notes.push(`${cutoff} requests skipped (no Account recorded and made before the Reporter was installed)`);
+  if (noEmail) notes.push(`${noEmail} requests skipped (their Account's email is not known on this Machine)`);
+  if (withoutEmail.length) {
     for (let i = kept.length - 1; i >= 0; i--) if (!kept[i].email) kept.splice(i, 1);
   }
   kept.sort((a, b) => a.at - b.at);
@@ -325,7 +332,7 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
 
   let convEmail = null;
   for (const r of kept) if (r.email) convEmail = r.email;
-  if (!convEmail) { notes.push(NO_EMAIL); return { conversation: null, notes }; }
+  if (!convEmail) { notes.push(NO_EMAIL); return { conversation: null, notes, cutoff }; }
 
   let rows = [];
   for (const g of groups.values()) {
@@ -359,7 +366,7 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
     version: String(version || "").replace(/[^A-Za-z0-9._+-]/g, "").slice(0, 40),
     rows,
   };
-  return { conversation, notes };
+  return { conversation, notes, cutoff };
 }
 
 function buildBody(conversations) {
@@ -458,8 +465,16 @@ function inFolder(dir, folder) {
 }
 
 // One shared context per run: the current Conversation, a sweep and a backfill all build through it.
+// accountsStamp: the modification time of the account settings file in use (0 when there is none); a Conversation with no
+// known Account email is looked at again when it changes.
+function accountsStamp() {
+  for (const f of accountSettingsCandidates()) {
+    try { return Math.trunc(fs.statSync(f).mtimeMs); } catch { /* try the next one */ }
+  }
+  return 0;
+}
 function makeContext(config) {
-  return { config, accounts: loadAccountSettings(), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: loadOptOut() };
+  return { config, accounts: loadAccountSettings(), accountsStamp: accountsStamp(), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: loadOptOut() };
 }
 
 // Reads every file of one Conversation and builds it. Throws only when the FIRST file cannot be read.
@@ -476,8 +491,10 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
     if (!firstCwd && tr.firstCwd) firstCwd = tr.firstCwd;
     if (!version && tr.version) version = tr.version;
   }
+  // Fails closed: with an opt-out list that could not be read, nothing is built.
+  if (!ctx.optOut || !ctx.optOut.ok) return { id, conversation: null, notes: [], copied: 0, cutoff: 0, optedOut: true };
   // Opt-out first, before any Project name is computed: every cwd seen, the hook's cwd, and each one's repository folders.
-  const folders = ctx.optOut && ctx.optOut.ok ? ctx.optOut.folders : [];
+  const folders = ctx.optOut.folders;
   const infoOf = (c) => {
     let info = ctx.projectCache.get(c);
     if (info === undefined) { info = projectInfo(c); ctx.projectCache.set(c, info); }
@@ -486,13 +503,11 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
   if (folders.length) {
     const cands = new Set(cwds);
     if (typeof hookCwd === "string" && hookCwd) cands.add(hookCwd);
-    const norm = folders.map(normFolder);
+    // A Conversation that records no folder at all cannot be proven to be outside the list.
+    if (!cands.size) return { id, conversation: null, notes: [], copied: 0, cutoff: 0, optedOut: true };
     for (const c of [...cands]) for (const root of infoOf(c).roots) cands.add(root);
     for (const c of cands) {
-      const nc = normFolder(c);
-      for (const f of norm) {
-        if (nc === f || nc.startsWith(f.endsWith(path.sep) ? f : f + path.sep)) return { id, conversation: null, notes: [], copied: 0, optedOut: true };
-      }
+      if (folders.some((f) => inFolder(c, f))) return { id, conversation: null, notes: [], copied: 0, cutoff: 0, optedOut: true };
     }
   }
   resolveEmails(requests, ctx.accounts, ctx.fallbackFromMs);
@@ -500,7 +515,7 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
   let project = "unknown";
   if (cwd) project = infoOf(cwd).name;
   const built = buildConversation({ id, project, machine: machineName(ctx.config), version, requests, erroredToolUseIds: errored, now: ctx.now });
-  return { id, conversation: built.conversation, notes: built.notes, copied, optedOut: false };
+  return { id, conversation: built.conversation, notes: built.notes, copied, cutoff: built.cutoff, optedOut: false };
 }
 
 // The entry of the current Conversation, in the shape discoverTranscripts gives, so the seams (conversationFiles,
@@ -517,11 +532,11 @@ function currentEntry(transcriptPath, convId, st) {
 }
 
 // Reads the transcript and builds the Conversation. Throws only when the transcript cannot be read.
-function prepare({ transcriptPath, sessionId, hookCwd, config }) {
+function prepare({ transcriptPath, sessionId, hookCwd, ctx }) {
   const id = conversationId(sessionId, transcriptPath);
   if (!id) return { id: null };
   const entry = currentEntry(transcriptPath, id, fs.statSync(transcriptPath));
-  return prepareConversation({ id, files: conversationFiles(entry), hookCwd, ctx: makeContext(config) });
+  return prepareConversation({ id, files: conversationFiles(entry), hookCwd, ctx });
 }
 
 // ---------------------------------------------------------------- transcripts, state and lock (I-8, I-10, I-11)
@@ -633,7 +648,15 @@ function stateValue(state, folder, id) {
   const m = state.files[folder];
   return m && typeof m[id] === "string" ? m[id] : undefined;
 }
-const isUpToDate = (state, folder, id, sig) => { const v = stateValue(state, folder, id); return v !== undefined && stripFlag(v) === sig; };
+// Up to date: the signature matches, and for an :e entry (no Account email was known) the account settings are unchanged too.
+const isUpToDate = (state, folder, id, sig, stamp) => {
+  const v = stateValue(state, folder, id);
+  if (v === undefined || stripFlag(v) !== sig) return false;
+  const m = /:e(\d+)$/.exec(v);
+  return !m || m[1] === String(stamp);
+};
+// The mark that goes after the signature when nothing is sent for a Conversation.
+const doneFlag = (prep, ctx) => (prep.optedOut ? ":o" : prep.notes.includes(NO_EMAIL) ? ":e" + ctx.accountsStamp : "");
 function setStateValue(state, folder, id, value) {
   let m = state.files[folder];
   if (!m) { m = Object.create(null); state.files[folder] = m; }
@@ -796,6 +819,46 @@ function logSend(items, sr) {
 // A current post that got no answer, or one that says the endpoint will not take reports from here, makes the sweep pointless.
 const endpointRefused = (res) => res.status === 0 || [401, 403, 404, 405, 413].includes(res.status) || res.status >= 500;
 
+// The sweep's selection, shared by the hook and by --dry-run --sweep: which changed transcripts are read and go into one batch
+// (the caps, the order and the time limits of the hook). Marks the state in memory for what needs no post (left out, nothing to
+// send, too large to read); the caller decides whether to save it. Returns { batch, left, tooLarge }.
+function selectSweep({ ctx, state, config, d, curKey, curId }) {
+  const sweepStart = Date.now();
+  const base = baselineMs(state, config);
+  const quietBefore = Date.now() - ACTIVE_MS;
+  const cands = [];
+  for (const e of d.entries) {
+    if (e.key === curKey) continue;
+    const sig = conversationSignature(e);
+    if (isUpToDate(state, e.folder, e.id, sig, ctx.accountsStamp)) continue;
+    if (stateValue(state, e.folder, e.id) === undefined && e.mtimeMs < base) continue;
+    if (e.mtimeMs > quietBefore) continue;
+    cands.push(e);
+  }
+  cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const batch = newBatch();
+  if (curId) batch.ids.add(curId); // the current Conversation was just sent: another folder's file with its id waits
+  const maxBytes = maxTranscriptBytes();
+  let bytesRead = 0, left = 0, tooLarge = 0;
+  for (const e of cands) {
+    if (e.size > maxBytes) { setStateValue(state, e.folder, e.id, conversationSignature(e) + ":u"); tooLarge++; continue; }
+    if (Date.now() - sweepStart > HOOK_READ_BUDGET_MS || Date.now() - STARTED > HOOK_SWEEP_STOP_MS
+      || (bytesRead > 0 && bytesRead + e.size > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
+    let prep;
+    try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { left++; continue; }
+    bytesRead += e.size;
+    const sig = conversationSignature(e);
+    if (!prep.conversation) {
+      setStateValue(state, e.folder, e.id, sig + doneFlag(prep, ctx));
+      if (!prep.optedOut) logNotes(prep.id, prep.notes);
+      continue;
+    }
+    if (!addToBatch(batch, batchItem(e, sig, prep.conversation), HOOK_BATCH)) { left++; continue; }
+    logNotes(prep.id, prep.notes);
+  }
+  return { batch, left, tooLarge };
+}
+
 async function hookWork(input, config) {
   const ctx = makeContext(config);
   if (!ctx.optOut.ok) { log("warn", "skipped: opt-out.json is not readable; nothing sent until it is fixed or deleted"); return; }
@@ -818,14 +881,14 @@ async function hookWork(input, config) {
       const entry = currentEntry(transcriptPath, curId, st);
       curKey = entry.key;
       const sig = conversationSignature(entry);
-      if (!(entry.folder && isUpToDate(state, entry.folder, entry.id, sig))) {
+      if (!(entry.folder && isUpToDate(state, entry.folder, entry.id, sig, ctx.accountsStamp))) {
         let prep = null;
         try {
           prep = prepareConversation({ id: curId, files: conversationFiles(entry), hookCwd: input.cwd, ctx });
         } catch { log("warn", "skipped: transcript not readable"); }
         if (prep) {
           if (!prep.optedOut) logNotes(prep.id, prep.notes);
-          if (!prep.conversation) { if (entry.folder) setStateValue(state, entry.folder, entry.id, sig + (prep.optedOut ? ":o" : "")); }
+          if (!prep.conversation) { if (entry.folder) setStateValue(state, entry.folder, entry.id, sig + doneFlag(prep, ctx)); }
           else {
             const items = [batchItem(entry, sig, prep.conversation)];
             const sr = await sendBatch(config, items, 5000, state);
@@ -845,39 +908,9 @@ async function hookWork(input, config) {
     d = discoverTranscripts(projectsDir());
     if (!d.ok) log("warn", `sweep skipped: projects folder not readable (${d.code})`);
     else {
-      const sweepStart = Date.now();
-      const base = baselineMs(state, config);
-      const quietBefore = Date.now() - ACTIVE_MS;
-      const cands = [];
-      for (const e of d.entries) {
-        if (e.key === curKey) continue;
-        const sig = conversationSignature(e);
-        if (isUpToDate(state, e.folder, e.id, sig)) continue;
-        if (stateValue(state, e.folder, e.id) === undefined && e.mtimeMs < base) continue;
-        if (e.mtimeMs > quietBefore) continue;
-        cands.push(e);
-      }
-      cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-      const batch = newBatch();
-      if (curId) batch.ids.add(curId); // the current Conversation was just sent: another folder's file with its id waits
-      const maxBytes = maxTranscriptBytes();
-      let bytesRead = 0;
-      for (const e of cands) {
-        if (e.size > maxBytes) { setStateValue(state, e.folder, e.id, conversationSignature(e) + ":u"); tooLarge++; continue; }
-        if (Date.now() - sweepStart > HOOK_READ_BUDGET_MS || Date.now() - STARTED > HOOK_SWEEP_STOP_MS
-          || (bytesRead > 0 && bytesRead + e.size > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
-        let prep;
-        try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { left++; continue; }
-        bytesRead += e.size;
-        const sig = conversationSignature(e);
-        if (!prep.conversation) {
-          setStateValue(state, e.folder, e.id, sig + (prep.optedOut ? ":o" : ""));
-          if (!prep.optedOut) logNotes(prep.id, prep.notes);
-          continue;
-        }
-        if (!addToBatch(batch, batchItem(e, sig, prep.conversation), HOOK_BATCH)) { left++; continue; }
-        logNotes(prep.id, prep.notes);
-      }
+      const sel = selectSweep({ ctx, state, config, d, curKey, curId });
+      left = sel.left; tooLarge = sel.tooLarge;
+      const batch = sel.batch;
 
       // The sweep post, and once more without a Conversation the endpoint named. Each only while the deadline allows.
       let items = batch.items;
@@ -925,10 +958,11 @@ async function dryRun(values) {
     sessionId = input.session_id;
     hookCwd = input.cwd;
   }
-  if (!loadOptOut().ok) { process.stderr.write("opt-out.json is not readable; fix or delete it.\n"); return 1; }
+  const ctx = makeContext(config);
+  if (!ctx.optOut.ok) { process.stderr.write("opt-out.json is not readable; fix or delete it.\n"); return 1; }
   let prep;
   try {
-    prep = prepare({ transcriptPath, sessionId, hookCwd, config });
+    prep = prepare({ transcriptPath, sessionId, hookCwd, ctx });
   } catch {
     process.stderr.write("Transcript not readable (check the path given).\n");
     return 1;
@@ -943,6 +977,22 @@ async function dryRun(values) {
   for (const n of prep.notes) process.stderr.write((n === NO_EMAIL ? "No Account email found (is Claude Code signed in?), nothing would be sent." : n) + "\n");
   const body = buildBody(prep.conversation ? [prep.conversation] : []);
   process.stdout.write(JSON.stringify(body, null, 2) + "\n");
+  return 0;
+}
+
+// --dry-run --sweep: prints exactly what the next hook run's catch-up would post, and sends nothing. Takes no lock and writes
+// nothing (no state, no log, no folder). Needs no config; the install time and Machine name are used when a config exists.
+async function sweepDryRun() {
+  logSilenced = true;
+  const config = loadConfig();
+  const ctx = makeContext(config);
+  if (!ctx.optOut.ok) { process.stderr.write("opt-out.json is not readable; fix or delete it.\n"); return 1; }
+  const d = discoverTranscripts(projectsDir());
+  if (!d.ok) { process.stderr.write(`The projects folder cannot be read (${d.code}).\n`); return 1; }
+  const state = loadState();
+  const sel = selectSweep({ ctx, state, config, d, curKey: null, curId: null });
+  process.stdout.write(JSON.stringify(buildBody(sel.batch.items.map((i) => i.conversation)), null, 2) + "\n");
+  process.stderr.write(`${sel.batch.items.length} Conversations would be sent by the next run's catch-up; ${sel.left} more are left for later runs.\n`);
   return 0;
 }
 
@@ -1082,8 +1132,9 @@ async function runBackfill({ since, sinceMs, dryRun }) {
   const say = dryRun ? err : out;
   logSilenced = true;
 
-  if (!loadOptOut().ok) { err("opt-out.json is not readable; fix or delete it."); return 1; }
   const config = loadConfig();
+  const ctx = makeContext(config);
+  if (!ctx.optOut.ok) { err("opt-out.json is not readable; fix or delete it."); return 1; }
   if (!dryRun && !usableConfig(config)) { err(`No usable config at ${configPath()}. Run install first.`); return 1; }
   if (!dryRun) {
     const lock = await waitForLock(LOCK_WAIT_MS);
@@ -1096,7 +1147,6 @@ async function runBackfill({ since, sinceMs, dryRun }) {
       const lowered = typeof state.backfillSince === "number" ? Math.min(state.backfillSince, sinceMs) : sinceMs;
       if (lowered !== state.backfillSince) { state.backfillSince = lowered; state.dirty = true; }
     }
-    const ctx = makeContext(config);
     const d = discoverTranscripts(projectsDir());
     if (!d.ok) { err(`The projects folder cannot be read (${d.code}).`); return 1; }
 
@@ -1104,7 +1154,9 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     const cands = [];
     let upToDate = 0, active = 0;
     for (const e of d.entries) {
-      if (isUpToDate(state, e.folder, e.id, conversationSignature(e))) { upToDate++; continue; }
+      // Refused (:r), no Account email known (:e) and too large (:u) entries are tried again: the person asked for it.
+      const v = stateValue(state, e.folder, e.id), sig0 = conversationSignature(e);
+      if (v === sig0 || v === sig0 + ":o") { upToDate++; continue; }
       if (!(e.mtimeMs >= sinceMs || stateValue(state, e.folder, e.id) !== undefined)) continue;
       if (e.mtimeMs > quietBefore) { active++; continue; }
       cands.push(e);
@@ -1113,7 +1165,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     say(`Found ${cands.length} transcripts to report (changed on or after ${since}); ${upToDate} already reported; ${active} in use right now (the hooks report those).`);
 
     let batch = newBatch();
-    let k = 0, okBatches = 0, sent = 0, nothing = 0, leftOut = 0, unreadable = 0, withNotes = 0;
+    let k = 0, okBatches = 0, sent = 0, nothing = 0, leftOut = 0, unreadable = 0, withNotes = 0, beforeInstall = 0;
     let saveFailed = false;
     const save = () => { if (!dryRun && state.dirty && !saveState(state)) saveFailed = true; };
 
@@ -1177,10 +1229,11 @@ async function runBackfill({ since, sinceMs, dryRun }) {
       }
       let prep;
       try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { unreadable++; touchLock(); continue; }
-      if (prep.notes.some((n) => n !== NO_EMAIL)) withNotes++;
+      if (prep.notes.some((n) => n !== NO_EMAIL && !CUTOFF_NOTE.test(n))) withNotes++;
+      if (prep.cutoff > 0) beforeInstall++;
       if (!prep.conversation) {
         if (prep.optedOut) leftOut++; else nothing++;
-        if (!dryRun) setStateValue(state, e.folder, e.id, sig + (prep.optedOut ? ":o" : ""));
+        if (!dryRun) setStateValue(state, e.folder, e.id, sig + doneFlag(prep, ctx));
         touchLock();
         continue;
       }
@@ -1198,6 +1251,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     if (!dryRun) { pruneState(state, d); save(); }
     if (saveFailed) err("Warning: the progress could not be saved; a later run will redo some of this work.");
     if (withNotes > 0) say(`${withNotes} Conversations had requests left out (dates out of range or Account not known); run --dry-run --transcript on one to see why.`);
+    if (beforeInstall > 0) say(`${beforeInstall} Conversations had requests from before install with no recorded Account; they are left out (see the README).`);
     say(`Done. ${sent} Conversations ${dryRun ? "would be sent" : "sent"} in ${okBatches} batches; ${nothing} had nothing to send; ${leftOut} skipped (folders left out); ${active} in use right now; ${unreadable} could not be read.`);
     return 0;
   } finally {
@@ -1216,6 +1270,10 @@ async function runOptOut(sub, folderArg) {
   const say = (s) => process.stdout.write(s + "\n");
   const fail = (s) => { process.stderr.write(s + "\n"); return 1; };
   logSilenced = true;
+  if ((sub === "add" || sub === "remove") && (typeof folderArg !== "string" || folderArg.trim() === "")) {
+    process.stderr.write("Give a folder.\n");
+    return 2;
+  }
   const cur = loadOptOut();
   if (!cur.ok) return fail("opt-out.json is not valid; fix or delete it.");
   if (sub === "list") {
@@ -1274,7 +1332,7 @@ async function main() {
       options: {
         help: { type: "boolean" }, "dry-run": { type: "boolean" }, transcript: { type: "string" }, "session-id": { type: "string" }, cwd: { type: "string" },
         endpoint: { type: "string" }, key: { type: "string" }, machine: { type: "string" }, node: { type: "string" }, "no-check": { type: "boolean" },
-        since: { type: "string" },
+        since: { type: "string" }, sweep: { type: "boolean" },
       },
     });
   } catch { return usageError(); }
@@ -1282,6 +1340,15 @@ async function main() {
   if (values.help) { process.stdout.write(USAGE); return; }
   const installFlags = ["endpoint", "key", "machine", "node", "no-check"].some((k) => k in values);
   const dryFlags = ["transcript", "session-id", "cwd"].some((k) => k in values);
+  if (values.sweep) {
+    // Only --dry-run goes with --sweep.
+    if (positionals.length || !values["dry-run"] || installFlags || dryFlags || values.since !== undefined) return usageError();
+    const crash = (err) => { process.stderr.write("Unexpected error: " + ((err && err.name) || "Error") + "\n"); process.exit(1); };
+    process.on("uncaughtException", crash);
+    process.on("unhandledRejection", crash);
+    process.exitCode = await sweepDryRun();
+    return;
+  }
   if (positionals[0] === "opt-out") {
     const sub = positionals[1];
     const okForm = Object.keys(values).length === 0 && ((sub === "list" && positionals.length === 2) || ((sub === "add" || sub === "remove") && positionals.length === 3));

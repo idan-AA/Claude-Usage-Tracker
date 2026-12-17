@@ -196,3 +196,51 @@ test("O11 wrong forms of opt-out exit 2", async (t) => {
   }
   assert.equal(fs.existsSync(optOutFile(e)), false);
 });
+
+test("O12 a Conversation whose transcript records no folder at all counts as left out while the list is not empty", async (t) => {
+  const noCwd = (e) => putTranscript(e, { folder: "C--work-two", id: SECRET_ID, text: makeTranscript({ sessionId: SECRET_ID, cwd: undefined, requests: reqs }) });
+  // Hook: the current Conversation is sent, the swept one with no folder is not, and nothing names it.
+  {
+    const { server, e } = await sweepEnv(t);
+    writeOptOut(e, [secretDir(e)]);
+    const cur = transcript(e, { id: "conv-cur", cwd: path.join(e.root, "work", "one"), folder: "C--work-one", ageMs: 700000 });
+    transcript(e, { id: "conv-other", cwd: path.join(e.root, "work", "two"), folder: "C--work-two" });
+    noCwd(e);
+    const r = await runHookFor(e, { transcript: cur, cwd: path.join(e.root, "work", "one") });
+    assert.equal(r.code, 0);
+    assert.ok(postedIds(server).flat().includes("conv-other"));
+    assert.ok(!postedIds(server).flat().includes(SECRET_ID));
+    for (const q of server.requests) noLeak(q.raw, "a post");
+    noLeak(readLog(e.env) + r.stdout + r.stderr, "the hook run");
+    const dry = await runReporter(["--dry-run", "--sweep"], { env: e.env });
+    assert.equal(dry.code, 0);
+    noLeak(dry.stdout + dry.stderr, "the sweep dry run");
+  }
+  // Backfill (real and dry run): nothing is sent about it and the output does not name it.
+  {
+    const { server, e } = await sweepEnv(t);
+    writeOptOut(e, [secretDir(e)]);
+    noCwd(e);
+    const dry = await runReporter(["backfill", "--since", "2026-01-01", "--dry-run"], { env: e.env });
+    assert.equal(dry.code, 0, dry.stderr);
+    noLeak(dry.stdout + dry.stderr, "the backfill dry run");
+    assert.equal(dry.stdout, "");
+    const real = await runReporter(["backfill", "--since", "2026-01-01"], { env: e.env });
+    assert.equal(real.code, 0, real.stderr);
+    noLeak(real.stdout + real.stderr, "the backfill");
+    assert.match(real.stdout, /1 skipped \(folders left out\)/);
+    assert.equal(server.requests.length, 0);
+    noLeak(readLog(e.env), "log");
+  }
+});
+
+test("O13 opt-out add or remove with an empty folder exits 2 and changes nothing", async (t) => {
+  const { e } = await sweepEnv(t);
+  for (const args of [["opt-out", "add", ""], ["opt-out", "add", "   "], ["opt-out", "remove", ""]]) {
+    const r = await runReporter(args, { env: e.env });
+    assert.equal(r.code, 2, args.join("|"));
+    assert.equal(r.stderr, "Give a folder.\n");
+    assert.equal(r.stdout, "");
+  }
+  assert.equal(fs.existsSync(optOutFile(e)), false);
+});

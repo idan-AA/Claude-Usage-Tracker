@@ -1,7 +1,7 @@
 // Requests in a transcript that records no Account are charged to the signed-in Account only from the install time on.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startServer, makeEnv, useSample, runReporter, hookInput, assertPost, runHook, readLog, TEST_KEY } from "./helpers.mjs";
+import { startServer, makeEnv, useSample, runReporter, hookInput, assertPost, runHook, readLog, TEST_KEY, SAMPLES, sweepEnv, makeTranscript, putTranscript, setAge, readState, runHookFor, postedIds } from "./helpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -24,7 +24,7 @@ test("A1 only requests at or after the install time are charged to the signed-in
   const c = server.requests[0].body.conversations[0];
   assert.equal(c.email, "signed-in@example.test");
   assert.deepEqual(c.rows, [A1_ROW]);
-  assert.match(log, /1 requests skipped \(their Account's email is not known/);
+  assert.match(log, /1 requests skipped \(no Account recorded and made before the Reporter was installed\)/);
 });
 
 test("A2 an install time before every request charges all of them", async (t) => {
@@ -70,4 +70,29 @@ test("A6 a dry run applies the install time from the config and sends nothing", 
   assert.equal(body.conversations[0].email, "signed-in@example.test");
   assert.deepEqual(body.conversations[0].rows, [A1_ROW]);
   assert.equal(server.requests.length, 0);
+});
+
+test("A7 no account file: nothing is sent and both Conversations are marked :e0; once the file exists the next run sends both", async (t) => {
+  const { server, e } = await sweepEnv(t, { accountFile: null });
+  const cwd = path.join(e.root, "work", "p1");
+  const mk = (id) => makeTranscript({ sessionId: id, cwd, requests: [{ id: id + "-1", at: "2026-03-10T09:00:00.000Z" }] });
+  const cur = putTranscript(e, { id: "conv-cur", text: mk("conv-cur"), ageMs: 700000 });
+  putTranscript(e, { id: "conv-swept", folder: "C--work-two", text: mk("conv-swept"), ageMs: 600000 });
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  const st = readState(e);
+  assert.match(st.files["C--work-sample-project"]["conv-cur"], /^\d+:\d+:e0$/);
+  assert.match(st.files["C--work-two"]["conv-swept"], /^\d+:\d+:e0$/);
+  // Still no account file: the marks hold, nothing is read again.
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  // The account file appears (its time is not 0): both are sent at the next run.
+  fs.copyFileSync(path.join(SAMPLES, "claude.json"), path.join(e.claudeDir, ".claude.json"));
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.deepEqual(postedIds(server), [["conv-cur"], ["conv-swept"]]);
+  for (const q of server.requests) assertPost(q);
+  assert.doesNotMatch(readState(e).files["C--work-sample-project"]["conv-cur"], /:e/);
+  // Settled: another run sends nothing more.
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 2);
 });

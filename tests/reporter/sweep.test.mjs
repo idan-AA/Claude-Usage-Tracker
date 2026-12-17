@@ -431,3 +431,42 @@ test("S21 a transcript over the size limit is not read: marked, counted in the l
   await hook(e, a);
   assert.equal(server.requests.length, 2, "not looked at again");
 });
+
+test("S22 --dry-run --sweep prints the body the next run's sweep post sends, writes nothing and never names an opted-out Conversation", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const folder = path.join(e.claudeDir, "usage-reporter");
+  const secretCwd = path.join(e.root, "clients", "ZZSECRET-client");
+  fs.writeFileSync(path.join(folder, "opt-out.json"), JSON.stringify({ folders: [secretCwd] }));
+  threeTranscripts(e);
+  putTranscript(e, { folder: "C--clients-ZZSECRET-client", id: "ZZ-secret-conv", text: makeTranscript({ sessionId: "ZZ-secret-conv", cwd: secretCwd, requests: reqs(2, "2026-03-10", "z") }), ageMs: 7 * MIN });
+  const before = fs.readdirSync(folder).sort();
+  const dry = await runReporter(["--dry-run", "--sweep"], { env: e.env });
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.deepEqual(fs.readdirSync(folder).sort(), before, "nothing written: no state, no lock, no log");
+  assert.equal(dry.stderr, "3 Conversations would be sent by the next run's catch-up; 0 more are left for later runs.\n");
+  assert.ok(!(dry.stdout + dry.stderr).includes("ZZ"));
+  const body = JSON.parse(dry.stdout);
+  assert.equal(dry.stdout, JSON.stringify(body, null, 2) + "\n");
+  assert.deepEqual(body.conversations.map((c) => c.id), ["conv-c", "conv-b", "conv-a"]);
+  assert.equal(server.requests.length, 0);
+  // The next hook run (its current Conversation sits outside the projects folder) posts exactly that body in its sweep.
+  const cur = path.join(e.root, "cur-conv.jsonl");
+  fs.writeFileSync(cur, makeTranscript({ sessionId: "cur-conv", cwd: cwdOf(e), requests: reqs(1, "2026-03-10", "cur") }));
+  await hook(e, cur);
+  assert.deepEqual(postedIds(server), [["cur-conv"], ["conv-c", "conv-b", "conv-a"]]);
+  assert.deepEqual(server.requests[1].body, body);
+  // Nothing left: the dry run now says so.
+  const again = await runReporter(["--dry-run", "--sweep"], { env: e.env });
+  assert.equal(again.code, 0);
+  assert.deepEqual(JSON.parse(again.stdout), { action: "ingest", conversations: [] });
+  assert.equal(again.stderr, "0 Conversations would be sent by the next run's catch-up; 0 more are left for later runs.\n");
+});
+
+test("S22b --sweep needs --dry-run and no other flag", async (t) => {
+  const { e } = await sweepEnv(t);
+  for (const args of [["--sweep"], ["--dry-run", "--sweep", "--transcript", "x"], ["--dry-run", "--sweep", "--session-id", "x"], ["--dry-run", "--sweep", "--cwd", "x"],
+    ["--dry-run", "--sweep", "--since", "2026-01-01"], ["--dry-run", "--sweep", "--key", "k"], ["--dry-run", "--sweep", "backfill"], ["backfill", "--since", "2026-01-01", "--sweep"]]) {
+    const r = await runReporter(args, { env: e.env });
+    assert.equal(r.code, 2, args.join(" "));
+  }
+});
