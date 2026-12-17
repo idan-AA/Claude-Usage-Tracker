@@ -1539,6 +1539,12 @@ function convEpCell(r, cov) {
   tip += "\n" + CONV_EST;
   return '<td class="r" data-tip="' + esc(tip) + '">' + esc(convPts(r.ep)) + "</td>";
 }
+function convSubCell(r, C) {
+  if (!convA(C)) return "";
+  const W = convW(C) && Number(r.wt) > 0, part = Number(W ? r.swt : r.stot) || 0, whole = Number(W ? r.wt : r.tot) || 0;
+  const tip = "Sub-agents: " + (Number(r.sreq) || 0).toLocaleString() + " requests, " + fmtTok(r.stot) + " tokens, " + fmtTok(r.swt) + " Weighted tokens (estimate).";
+  return '<td class="r" data-tip="' + esc(tip) + '">' + esc(convAgentPct(part, whole)) + "</td>";
+}
 function convRowHtml(r, accs, C, cov) {
   let who;
   if (r.a) {
@@ -1551,7 +1557,7 @@ function convRowHtml(r, accs, C, cov) {
   return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
     "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
     '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
-    "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" + (convW(C) ? convNum(r.wt) + convEpCell(r, cov) : "") +
+    "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" + convSubCell(r, C) + (convW(C) ? convNum(r.wt) + convEpCell(r, cov) : "") +
     convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + "</tr>";
 }
 function convSortTh(key, label, sortable, tip) {
@@ -1564,6 +1570,7 @@ function convSortTh(key, label, sortable, tip) {
 function convHead(C, sortable) {
   const w = convW(C);
   return '<thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
+    (convA(C) ? '<th class="r" data-tip="' + esc("Share of each Conversation's Weighted tokens done by sub-agents it started (Total when Weighted tokens are not available). Weighted tokens are an estimate: the provider does not publish how tokens count against the Limits.") + '">Sub-agents</th>' : "") +
     (w ? convSortTh("wt", "Weighted tokens", sortable, convWtsTip(C)) + '<th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
     '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th>' +
     (w ? convSortTh("tot", "Total", sortable) : '<th class="r">Total</th>') + '<th class="r">Largest context</th></tr></thead>';
@@ -1618,6 +1625,69 @@ function convMixHtml(models, accs, W) {
   }).join("");
   return bar(byFam, total, true) + legend + '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><tbody>' + per + "</tbody></table></div>";
 }
+/* main agent versus sub-agents (report v 4) */
+function convA(C) { return !!C && C.v >= 4; }
+function convAgentTotals(C, keep) {
+  if (!C || !Array.isArray(C.agents)) return null;
+  const blank = () => ({ n: 0, req: 0, in: 0, cw: 0, cr: 0, out: 0, tot: 0, wt: 0, ep: null });
+  const res = { main: blank(), sub: blank() };
+  C.agents.forEach((x) => {
+    if (!x || (x.ag !== "main" && x.ag !== "sub")) return;
+    if (typeof keep === "function" && !keep(x.a)) return;
+    const t = res[x.ag];
+    ["n", "req", "in", "cw", "cr", "out", "tot", "wt"].forEach((k) => { t[k] += Number(x[k]) || 0; });
+    if (x.ep != null) t.ep = (t.ep || 0) + (Number(x.ep) || 0);
+  });
+  return res;
+}
+function convAgentPct(part, whole) {
+  part = Number(part) || 0; whole = Number(whole) || 0;
+  if (!(part > 0) || !(whole > 0)) return "None";
+  const p = Math.min(100, Math.round(part / whole * 100));
+  return p < 1 ? "<1%" : p + "%";
+}
+function convAgentHtml(C, keep, accs) {
+  if (!convA(C)) return "";
+  const T = convAgentTotals(C, keep);
+  if (!T || !(T.main.tot > 0 || T.sub.tot > 0 || T.main.wt > 0 || T.sub.wt > 0)) return "";
+  const W = convW(C);
+  const m = W && T.main.wt + T.sub.wt > 0 ? "wt" : "tot";
+  const sub = "How reported usage splits between the main agent of each Conversation and the sub-agents it started, for the Accounts in view. " +
+    (m === "wt" ? "Shares use Weighted tokens. Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : "Shares use total tokens.");
+  const kinds = [{ k: "main", label: "Main agent", col: "var(--viz-1)" }, { k: "sub", label: "Sub-agents", col: "var(--viz-2)" }];
+  const all = T.main[m] + T.sub[m];
+  const tipOf = (label, x, pct) => label + ": " + pct + "% (" + fmtTok(x.wt) + " Weighted tokens, " + fmtTok(x.tot) + " tokens)";
+  const body = kinds.map((f) => {
+    const x = T[f.k];
+    const ep = x.ep == null ? '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>' : '<td class="r" data-tip="' + esc(CONV_EP_TIP) + '">' + esc(convPts(x.ep)) + "</td>";
+    return "<tr><td>" + esc(f.label) + "</td>" + convNum(x.n) + convNum(x.req) + convNum(x.out) + convNum(x.tot) + (W ? convNum(x.wt) + ep : "") + "</tr>";
+  }).join("");
+  const table = '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Agent</th><th class="r">Conversations</th><th class="r">Requests</th><th class="r">Output</th><th class="r">Total</th>' +
+    (W ? '<th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
+    "</tr></thead><tbody>" + body + "</tbody></table></div>";
+  if (!(T.sub[m] > 0)) return detSec("conv-ag", "Main agent and sub-agents", sub, table + '<p class="note">No sub-agent work was reported in this range.</p>');
+  const bar = (a, b, withTip) => '<div class="mix">' + kinds.map((f, i) => {
+    const v = i === 0 ? a : b, tot = a + b;
+    if (!(v > 0) || !(tot > 0)) return "";
+    const pct = v / tot * 100;
+    return '<span style="width:' + pct + "%;background:" + f.col + '"' + (withTip ? ' data-tip="' + esc(tipOf(f.label, T[f.k], Math.round(pct))) + '"' : "") + "></span>";
+  }).join("") + "</div>";
+  const legend = '<div class="legend">' + kinds.map((f) => '<span><i style="background:' + f.col + '"></i>' + esc(f.label) + " " + Math.round(all > 0 ? T[f.k][m] / all * 100 : 0) + "%</span>").join("") + "</div>";
+  const by = new Map();
+  (C.agents || []).forEach((x) => {
+    if (!x || (x.ag !== "main" && x.ag !== "sub") || !keep(x.a)) return;
+    const k = x.a || "";
+    let g = by.get(k);
+    if (!g) { g = { key: k, main: 0, sub: 0 }; by.set(k, g); }
+    g[x.ag] += Number(x[m]) || 0;
+  });
+  const groups = Array.from(by.values()).filter((g) => g.main + g.sub > 0).sort((x, y) => (y.main + y.sub) - (x.main + x.sub) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+  const per = groups.length > 1 ? '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><tbody>' + groups.map((g) => {
+    const nm = g.key ? '<button class="acct-link" type="button" data-ins-acct="' + esc(g.key) + '">' + esc((accs.get(g.key) || {}).name || "Unnamed") + "</button>" : "Not connected";
+    return "<tr><td>" + nm + '</td><td style="width:55%">' + bar(g.main, g.sub, false) + '</td><td class="r">Sub-agents ' + esc(convAgentPct(g.sub, g.main + g.sub)) + "</td></tr>";
+  }).join("") + "</tbody></table></div>" : "";
+  return detSec("conv-ag", "Main agent and sub-agents", sub, bar(T.main[m], T.sub[m], true) + legend + table + per);
+}
 /* the plain empty state: nothing reported ever (never) or nothing in the range in view */
 function convEmptyHtml(never) {
   const text = never
@@ -1670,6 +1740,7 @@ function convHtml(d) {
     ? "Conversations reported by each Machine\'s Reporter, " + (sk === "tot" ? "ranked by total tokens (click Weighted tokens to rank by Weighted tokens)" : "ranked by Weighted tokens (click Total to rank by total tokens)") + ". Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits. Figures cover the part of each Conversation inside this range."
     : "Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.") + "</div>" +
     note + inner + "</div>";
+  if (C.v >= 3 && C.v < 4 && isAdmin()) out += '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see how usage splits between the main agent and sub-agents.</p></div>';
   if (C.v >= 2 && C.v < 3 && isAdmin()) {
     out += '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see Weighted tokens, estimated Points and coverage.</p></div>';
   }
@@ -1692,6 +1763,7 @@ function convHtml(d) {
   out += detSec("conv-pr", "Usage by Project", (W ? "Reported tokens and Weighted tokens per Project" : "Reported tokens per Project") + " (the folder a Conversation ran in) in this range. Click a Project to see only its Conversations above." + (W ? " Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : ""), convBreakTable(prs, "pr", true, "Projects", C));
   out += detSec("conv-mix", "Model mix", "How reported tokens split across models, for the Accounts in view and per Account. This is not Model share (the Models block under More detail), which is the provider's own Fable figure from the Weekly limit. Click a model family to see only its Conversations above.",
     convMixHtml((C.models || []).filter((x) => keep(x.a)), accs, W));
+  out += convAgentHtml(C, keep, accs);
   const mcs = convAgg((C.machines || []).filter((x) => keep(x.a)), (x) => x.k, (x) => x.mc || x.k, W ? "wt" : "tot");
   out += detSec("conv-mc", "Usage by Machine", (W ? "Reported tokens and Weighted tokens per Machine" : "Reported tokens per Machine") + " (the computer that sent the reports). Click a Machine to see only its Conversations above." + (W ? " Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : ""), convBreakTable(mcs, "mc", false, "Machines", C));
   const bigCtx = Number(C.big_ctx) || 150000;

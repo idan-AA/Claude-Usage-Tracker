@@ -7,6 +7,9 @@
 // transcripts that changed since they were last reported (a small state file keeps their size and time) and sends them in the
 // same post, a bounded number per run.
 //
+// A Conversation's sub-agent transcripts (<id>/subagents/agent-<name>.jsonl, and up to two folders below it) are read too and
+// reported under that Conversation with agent kind sub.
+//
 // Sent: the Conversation id, the Account email, the Project (a folder name, never a path), the Machine name, the Claude Code
 // version, and per UTC day, model and agent kind: requests, four token counts, largest context, tool calls, tool errors,
 // first and last request time.
@@ -49,6 +52,10 @@ const LOCK_STALE_MS = 90000;
 const LOCK_WAIT_MS = 5000;
 const BACKFILL_POST_TIMEOUT_MS = 20000;
 const MAX_TRANSCRIPT_BYTES = 268435456; // 256 MiB: a larger transcript is never read
+const MAX_SUB_FILES = 2000; // more sub-agent transcripts than this: the Conversation is too large to read
+const MAX_CONVERSATION_BYTES = 1073741824; // 1 GiB of transcripts in all (main plus sub-agents)
+const SUB_DIR_DEPTH = 2; // folders below subagents/ that are searched
+const SUB_FILE_RE = /^agent-[A-Za-z0-9_-]{1,64}\.jsonl$/;
 
 // For tests only: a positive whole number in the environment replaces the default.
 function envLimit(name, fallback) {
@@ -57,6 +64,8 @@ function envLimit(name, fallback) {
   return Number(raw);
 }
 const maxTranscriptBytes = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_TRANSCRIPT_BYTES", MAX_TRANSCRIPT_BYTES);
+const maxSubFiles = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_SUB_FILES", MAX_SUB_FILES);
+const maxConversationBytes = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_CONVERSATION_BYTES", MAX_CONVERSATION_BYTES);
 const backfillPostTimeoutMs = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_BACKFILL_TIMEOUT_MS", BACKFILL_POST_TIMEOUT_MS);
 
 const USAGE = `Claude usage Reporter
@@ -65,7 +74,8 @@ Usage:
   node claude-usage-reporter.mjs                        Hook run (Claude Code pipes hook JSON into stdin). It also catches up
                                                         on other transcripts that changed since they were last reported.
   node claude-usage-reporter.mjs --dry-run [--transcript <path>] [--session-id <id>] [--cwd <dir>]
-                                                        Print the exact report and send nothing.
+                                                        Print the exact report and send nothing. A Conversation's sub-agent
+                                                        transcripts are read too.
   node claude-usage-reporter.mjs --dry-run --sweep      Print what the next run's catch-up would send. Sends and writes nothing.
   node claude-usage-reporter.mjs install --endpoint <url> --key <Reporter key> [--machine <name>] [--node <path>] [--no-check]
                                                         Add the Stop and SessionEnd hooks.
@@ -134,7 +144,7 @@ const cutText = (s, n) => {
 };
 
 // All parsing and the count-once rule live here. Throws only when the file cannot be read.
-function readTranscript(filePath, agent) {
+function readTranscript(filePath, agent, parentId = null) {
   const text = fs.readFileSync(filePath, "utf8");
   // One request, found by its request id or by its message id: some entries of a request may carry only the message id.
   const byRequestId = new Map(), byMessageId = new Map(), all = [];
@@ -171,21 +181,26 @@ function readTranscript(filePath, agent) {
         // A message id links entries only when it does not join two different request ids.
         if (byMsg && (!rid || byMsg.requestId === null)) r = byMsg;
       }
-      // Copy marker. When Claude Code resumes or forks a Conversation it copies the earlier requests into the new file and
+      // Copy marker (D2 for sub-agent files below). When Claude Code resumes or forks a Conversation it copies the earlier requests into the new file and
       // marks every copied assistant entry: `requestSessionId` names the file the request came from, and often
       // `forkedFrom.sessionId` does too, both different from the entry's own `sessionId`. Confirmed by structure on real
       // transcripts: every copy carried the marker and no request made in its own file did. A marked request is counted only
       // in the file where it was made. Limit: a copy written by a Claude Code version that does not mark it is counted in
       // both Conversations, and if the original file was deleted before it was reported, those requests are never reported.
-      const entryCopied = (typeof e.requestSessionId === "string" && e.requestSessionId !== "" && e.requestSessionId !== e.sessionId)
+      // Sub-agent files carry no such marker. When Claude Code resumes a Conversation it copies the earlier Conversation's
+      // sub-agent files into the new folder and every entry keeps the earlier Conversation's sessionId (confirmed by structure:
+      // every copied file did). So in a sub-agent file an entry whose sessionId names another Conversation than the folder's is a copy.
+      const entryCopied = (agent === "sub" && typeof parentId === "string" && parentId !== "" && typeof e.sessionId === "string" && e.sessionId !== "" && e.sessionId !== parentId)
+        || (typeof e.requestSessionId === "string" && e.requestSessionId !== "" && e.requestSessionId !== e.sessionId)
         || (isObj(e.forkedFrom) && typeof e.forkedFrom.sessionId === "string" && e.forkedFrom.sessionId !== "" && e.forkedFrom.sessionId !== e.sessionId);
       if (!r) {
-        r = { copied: false, at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
+        r = { copied: false, at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, mid: null, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
         all.push(r);
       }
       if (entryCopied) r.copied = true;
       if (rid && r.requestId === null) { r.requestId = rid; byRequestId.set(rid, r); }
       if (mid && !byMessageId.has(mid)) byMessageId.set(mid, r);
+      if (mid && r.mid === null) r.mid = mid;
       if (at < r.at) r.at = at;
       r.input = Math.max(r.input, tokenValue(m.usage.input_tokens));
       r.cache_write = Math.max(r.cache_write, tokenValue(m.usage.cache_creation_input_tokens));
@@ -202,7 +217,7 @@ function readTranscript(filePath, agent) {
     }
   }
   const requests = [];
-  for (const { requestId, copied: isCopy, ...r } of all) { if (isCopy) copied++; else requests.push(r); }
+  for (const { requestId, copied: isCopy, ...r } of all) { if (isCopy) copied++; else requests.push({ ...r, rid: requestId }); }
   if (owners.length) for (const r of requests) if (r.accountUuid === null) r.accountUuid = owners[0];
   return { requests, erroredToolUseIds, owners, firstCwd, version, badLines, cwds, copied };
 }
@@ -490,19 +505,58 @@ function makeContext(config) {
   return { config, accounts, accountsStamp: accountsStamp(accounts), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: loadOptOut() };
 }
 
-// Reads every file of one Conversation and builds it. Throws only when the FIRST file cannot be read.
+// Reads every file of one Conversation and builds it. Throws when any file cannot be read (a Conversation is never built with
+// part of its files missing). A request found in more than one file is counted once (merged), as sub-agent work when any
+// occurrence is.
 function prepareConversation({ id, files, hookCwd, ctx }) {
   const requests = [], errored = new Set(), cwds = new Set();
-  let copied = 0, firstCwd = "", version = "";
+  const byRid = new Map(), byMid = new Map();
+  let copied = 0, merged = 0, firstCwd = "", version = "", ownerFirst = null;
   for (let i = 0; i < files.length; i++) {
-    let tr;
-    try { tr = readTranscript(files[i].path, files[i].agent); } catch (err) { if (i === 0) throw err; continue; }
-    for (const r of tr.requests) requests.push(r);
+    const tr = readTranscript(files[i].path, files[i].agent, files[i].parentId ?? null);
+    if (i === 0 && tr.owners.length) ownerFirst = tr.owners[0];
+    const fresh = [];
+    for (const r of tr.requests) {
+      let m = r.rid ? byRid.get(r.rid) : undefined;
+      if (!m && r.mid) {
+        const x = byMid.get(r.mid);
+        // A message id links requests only when it does not join two different request ids.
+        if (x && (!r.rid || x.rid === null)) m = x;
+      }
+      if (m) {
+        merged++;
+        if (r.at < m.at) m.at = r.at;
+        m.input = Math.max(m.input, r.input);
+        m.cache_write = Math.max(m.cache_write, r.cache_write);
+        m.cache_read = Math.max(m.cache_read, r.cache_read);
+        m.output = Math.max(m.output, r.output);
+        for (const t of r.toolUseIds) m.toolUseIds.add(t);
+        if (r.agent === "sub") m.agent = "sub";
+        if (m.accountUuid === null) m.accountUuid = r.accountUuid;
+        if (!m.rid && r.rid) { m.rid = r.rid; byRid.set(r.rid, m); }
+        if (!m.mid && r.mid) { m.mid = r.mid; if (!byMid.has(r.mid)) byMid.set(r.mid, m); }
+      } else fresh.push(r);
+    }
+    // Registered only after the whole file is matched, so requests of one file are never merged with each other here.
+    for (const r of fresh) {
+      requests.push(r);
+      if (r.rid && !byRid.has(r.rid)) byRid.set(r.rid, r);
+      if (r.mid && !byMid.has(r.mid)) byMid.set(r.mid, r);
+    }
     for (const t of tr.erroredToolUseIds) errored.add(t);
     for (const c of tr.cwds) cwds.add(c);
     copied += tr.copied;
     if (!firstCwd && tr.firstCwd) firstCwd = tr.firstCwd;
     if (!version && tr.version) version = tr.version;
+  }
+  // Sub-agent files record no Account: charge each such request to the parent's Account at that moment (the latest main-file
+  // request at or before it), else the main file's first recorded Account.
+  const mainReqs = requests.filter((r) => r.agent === "main").sort((x, y) => x.at - y.at);
+  for (const r of requests) {
+    if (r.agent !== "sub" || r.accountUuid !== null) continue;
+    let acc = null, found = false;
+    for (const q of mainReqs) { if (q.at > r.at) break; acc = q.accountUuid; found = true; }
+    r.accountUuid = found ? acc : ownerFirst;
   }
   // Fails closed: with an opt-out list that could not be read, nothing is built.
   if (!ctx.optOut || !ctx.optOut.ok) return { id, conversation: null, notes: [], copied: 0, cutoff: 0, optedOut: true };
@@ -528,7 +582,7 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
   let project = "unknown";
   if (cwd) project = infoOf(cwd).name;
   const built = buildConversation({ id, project, machine: machineName(ctx.config), version, requests, erroredToolUseIds: errored, now: ctx.now });
-  return { id, conversation: built.conversation, notes: built.notes, copied, cutoff: built.cutoff, optedOut: false };
+  return { id, conversation: built.conversation, notes: built.notes, copied, merged, cutoff: built.cutoff, optedOut: false };
 }
 
 // The entry of the current Conversation, in the shape discoverTranscripts gives, so the seams (conversationFiles,
@@ -541,7 +595,8 @@ function currentEntry(transcriptPath, convId, st) {
   if (rel && !path.isAbsolute(rel) && parts.length === 2 && parts[0] !== ".." && parts[1].endsWith(".jsonl") && ID_RE.test(parts[1].slice(0, -6))) {
     folder = parts[0]; id = parts[1].slice(0, -6); key = folder + "/" + id;
   }
-  return { path: transcriptPath, folder, id, key, size: st.size, mtimeMs: st.mtimeMs };
+  const sub = listSubAgentFiles(path.join(path.dirname(transcriptPath), path.basename(transcriptPath, ".jsonl")));
+  return withSub({ path: transcriptPath, folder, id, key, size: st.size, mtimeMs: st.mtimeMs }, sub);
 }
 
 // Reads the transcript and builds the Conversation. Throws only when the transcript cannot be read.
@@ -549,12 +604,56 @@ function prepare({ transcriptPath, sessionId, hookCwd, ctx }) {
   const id = conversationId(sessionId, transcriptPath);
   if (!id) return { id: null };
   const entry = currentEntry(transcriptPath, id, fs.statSync(transcriptPath));
+  if (!entry.sub.ok) throw new Error("sub-agent transcripts not readable");
+  if (entryTooLarge(entry)) return { id, tooLarge: true };
   return prepareConversation({ id, files: conversationFiles(entry), hookCwd, ctx });
 }
 
 // ---------------------------------------------------------------- transcripts, state and lock (I-8, I-10, I-11)
 
-// Seam for sub-agent files: lists main transcripts only, <dir>/<folder>/<id>.jsonl, nothing deeper.
+// A Conversation's transcripts: the main one, <dir>/<folder>/<id>.jsonl, and its sub-agent transcripts, <folder>/<id>/subagents/
+// agent-<name>.jsonl directly or in a folder at most 2 levels below subagents/ (workflows/wf_<id>/). The layout was confirmed by
+// structure on real transcripts. Nothing else is read (never the .meta.json files, journals or tool results); symbolic links are
+// never followed; a layout that is not known is ignored, not guessed at.
+// Returns { ok, files: [{ path, rel, size, mtimeMs }] }, files sorted by rel. ok is false when a folder or file could not be listed.
+function listSubAgentFiles(convDir) {
+  const root = path.join(convDir, "subagents");
+  const files = [];
+  const limit = maxSubFiles() + 1;
+  const walk = (dir, rel, depth) => {
+    let names;
+    try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) {
+      if (depth === 0 && err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return; // no subagents folder: main file only
+      throw err;
+    }
+    for (const n of names) {
+      if (files.length >= limit) return;
+      if (n.isFile() && SUB_FILE_RE.test(n.name)) {
+        const p = path.join(dir, n.name);
+        const st = fs.statSync(p);
+        if (st.isFile()) files.push({ path: p, rel: rel + n.name, size: st.size, mtimeMs: st.mtimeMs });
+      } else if (n.isDirectory() && depth + 1 <= SUB_DIR_DEPTH) walk(path.join(dir, n.name), rel + n.name + "/", depth + 1);
+    }
+  };
+  try {
+    // A symbolic link in place of the subagents folder is not followed: main file only, as for a layout that is not known.
+    if (fs.lstatSync(root).isSymbolicLink()) return { ok: true, files: [] };
+  } catch (err) {
+    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return { ok: true, files: [] };
+    return { ok: false, files: [] };
+  }
+  try { walk(root, "", 0); } catch { return { ok: false, files: [] }; }
+  files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return { ok: true, files };
+}
+const withSub = (entry, sub) => ({
+  ...entry, sub,
+  totalSize: entry.size + sub.files.reduce((n, x) => n + x.size, 0),
+  latestMs: Math.max(entry.mtimeMs, ...sub.files.map((x) => x.mtimeMs)),
+});
+const parentIdOf = (entry) => path.basename(entry.path, ".jsonl");
+
+// Seam for sub-agent files: main transcripts, <dir>/<folder>/<id>.jsonl, each with its sub-agent files (see listSubAgentFiles).
 function discoverTranscripts(dir) {
   const out = { ok: true, code: "", failedFolders: new Set(), entries: [] };
   let top;
@@ -568,6 +667,8 @@ function discoverTranscripts(dir) {
     const folder = d.name;
     let names;
     try { names = fs.readdirSync(path.join(dir, folder), { withFileTypes: true }); } catch { out.failedFolders.add(folder); continue; }
+    const dirNames = new Set();
+    for (const f of names) if (f.isDirectory()) dirNames.add(f.name);
     for (const f of names) {
       if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
       const id = f.name.slice(0, -6);
@@ -576,13 +677,27 @@ function discoverTranscripts(dir) {
       let st;
       try { st = fs.statSync(file); } catch { continue; }
       if (!st.isFile()) continue;
-      out.entries.push({ path: file, folder, id, key: folder + "/" + id, size: st.size, mtimeMs: st.mtimeMs });
+      const sub = dirNames.has(id) ? listSubAgentFiles(path.join(dir, folder, id)) : { ok: true, files: [] };
+      out.entries.push(withSub({ path: file, folder, id, key: folder + "/" + id, size: st.size, mtimeMs: st.mtimeMs }, sub));
     }
   }
   return out;
 }
-function conversationFiles(entry) { return [{ path: entry.path, agent: "main" }]; }
-function conversationSignature(entry) { return `${entry.size}:${Math.trunc(entry.mtimeMs)}`; }
+function conversationFiles(entry) {
+  return [{ path: entry.path, agent: "main", parentId: null }, ...entry.sub.files.map((f) => ({ path: f.path, agent: "sub", parentId: parentIdOf(entry) }))];
+}
+function conversationSignature(entry) {
+  const base = `${entry.size}:${Math.trunc(entry.mtimeMs)}`;
+  if (!entry.sub.files.length) return base;
+  const bytes = entry.sub.files.reduce((n, x) => n + x.size, 0);
+  const latest = Math.max(...entry.sub.files.map((x) => x.mtimeMs));
+  return `${base}:s${entry.sub.files.length}.${bytes}.${Math.trunc(latest)}`;
+}
+// Too large to read: the main transcript, a sub-agent transcript, the number of sub-agent transcripts or the whole Conversation.
+function entryTooLarge(entry) {
+  return entry.size > maxTranscriptBytes() || entry.sub.files.length > maxSubFiles()
+    || entry.sub.files.some((f) => f.size > maxTranscriptBytes()) || entry.totalSize > maxConversationBytes();
+}
 
 function newState() {
   const state = { v: 1, createdAt: Date.now(), backfillSince: null, files: Object.create(null) };
@@ -844,22 +959,22 @@ function selectSweep({ ctx, state, config, d, curKey, curId }) {
     if (e.key === curKey) continue;
     const sig = conversationSignature(e);
     if (isUpToDate(state, e.folder, e.id, sig, ctx.accountsStamp)) continue;
-    if (stateValue(state, e.folder, e.id) === undefined && e.mtimeMs < base) continue;
-    if (e.mtimeMs > quietBefore) continue;
+    if (stateValue(state, e.folder, e.id) === undefined && e.latestMs < base) continue;
+    if (e.latestMs > quietBefore) continue;
     cands.push(e);
   }
-  cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  cands.sort((a, b) => (b.latestMs - a.latestMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const batch = newBatch();
   if (curId) batch.ids.add(curId); // the current Conversation was just sent: another folder's file with its id waits
-  const maxBytes = maxTranscriptBytes();
   let bytesRead = 0, left = 0, tooLarge = 0;
   for (const e of cands) {
-    if (e.size > maxBytes) { setStateValue(state, e.folder, e.id, conversationSignature(e) + ":u"); tooLarge++; continue; }
+    if (!e.sub.ok) { left++; continue; }
+    if (entryTooLarge(e)) { setStateValue(state, e.folder, e.id, conversationSignature(e) + ":u"); tooLarge++; continue; }
     if (Date.now() - sweepStart > HOOK_READ_BUDGET_MS || Date.now() - STARTED > HOOK_SWEEP_STOP_MS
-      || (bytesRead > 0 && bytesRead + e.size > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
+      || (bytesRead > 0 && bytesRead + e.totalSize > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
     let prep;
     try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { left++; continue; }
-    bytesRead += e.size;
+    bytesRead += e.totalSize;
     const sig = conversationSignature(e);
     if (!prep.conversation) {
       setStateValue(state, e.folder, e.id, sig + doneFlag(prep, ctx));
@@ -896,7 +1011,11 @@ async function hookWork(input, config) {
       const sig = conversationSignature(entry);
       if (!(entry.folder && isUpToDate(state, entry.folder, entry.id, sig, ctx.accountsStamp))) {
         let prep = null;
-        try {
+        if (!entry.sub.ok) log("warn", "skipped: transcript not readable");
+        else if (entryTooLarge(entry)) {
+          log("info", "current Conversation too large to read; skipped");
+          if (entry.folder) setStateValue(state, entry.folder, entry.id, sig + ":u");
+        } else try {
           prep = prepareConversation({ id: curId, files: conversationFiles(entry), hookCwd: input.cwd, ctx });
         } catch { log("warn", "skipped: transcript not readable"); }
         if (prep) {
@@ -981,12 +1100,18 @@ async function dryRun(values) {
     return 1;
   }
   if (!prep.id) { process.stderr.write("No valid Conversation id (give --session-id).\n"); return 1; }
+  if (prep.tooLarge) {
+    process.stderr.write("This Conversation is too large to read (over the Reporter's limits); nothing would be sent.\n");
+    process.stdout.write(JSON.stringify(buildBody([]), null, 2) + "\n");
+    return 0;
+  }
   if (prep.optedOut) {
     process.stderr.write("This Conversation ran in a folder that is left out; nothing would be sent.\n");
     process.stdout.write(JSON.stringify(buildBody([]), null, 2) + "\n");
     return 0;
   }
   if (prep.copied > 0) process.stderr.write(`${prep.copied} requests were copied from an earlier Conversation and are counted there.\n`);
+  if (prep.merged > 0) process.stderr.write(`${prep.merged} requests appeared in more than one transcript file of this Conversation and are counted once.\n`);
   for (const n of prep.notes) process.stderr.write((n === NO_EMAIL ? "No Account email found (is Claude Code signed in?), nothing would be sent." : n) + "\n");
   const body = buildBody(prep.conversation ? [prep.conversation] : []);
   process.stdout.write(JSON.stringify(body, null, 2) + "\n");
@@ -1170,11 +1295,11 @@ async function runBackfill({ since, sinceMs, dryRun }) {
       // Refused (:r), no Account email known (:e) and too large (:u) entries are tried again: the person asked for it.
       const v = stateValue(state, e.folder, e.id), sig0 = conversationSignature(e);
       if (v === sig0 || v === sig0 + ":o") { upToDate++; continue; }
-      if (!(e.mtimeMs >= sinceMs || stateValue(state, e.folder, e.id) !== undefined)) continue;
-      if (e.mtimeMs > quietBefore) { active++; continue; }
+      if (!(e.latestMs >= sinceMs || stateValue(state, e.folder, e.id) !== undefined)) continue;
+      if (e.latestMs > quietBefore) { active++; continue; }
       cands.push(e);
     }
-    cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    cands.sort((a, b) => (b.latestMs - a.latestMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     say(`Found ${cands.length} transcripts to report (changed on or after ${since}); ${upToDate} already reported; ${active} in use right now (the hooks report those).`);
 
     let batch = newBatch();
@@ -1231,10 +1356,10 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     };
 
     let stopped = false;
-    const maxBytes = maxTranscriptBytes();
     for (const e of cands) {
       const sig = conversationSignature(e);
-      if (e.size > maxBytes) {
+      if (!e.sub.ok) { unreadable++; touchLock(); continue; }
+      if (entryTooLarge(e)) {
         unreadable++;
         if (!dryRun) setStateValue(state, e.folder, e.id, sig + ":u");
         touchLock();

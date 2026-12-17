@@ -257,3 +257,42 @@ export function runHookFor(e, { transcript, sessionId, cwd }) {
 export function postedIds(server) {
   return server.requests.map((r) => ((r.body && r.body.conversations) || []).map((c) => c.id));
 }
+
+// ---- sub-agent helpers
+
+// A made-up sub-agent transcript: per request one user line and one assistant line, every entry isSidechain true,
+// agentId, sessionId (defaults to parentId), cwd. No session-owner line.
+// requests as makeTranscript: [{ id, at, model?, input?, output?, toolUse?: string (adds a tool_use block with this id) }]
+export function makeSubAgentTranscript({ parentId, agentId, cwd, requests, sessionId, version = "2.1.3", isSidechain = true }) {
+  const lines = [];
+  for (const r of requests) {
+    const base = { parentUuid: null, isSidechain, agentId, userType: "external", cwd, sessionId: sessionId ?? parentId, version, gitBranch: "main" };
+    lines.push(JSON.stringify({ ...base, type: "user", message: { role: "user", content: "made-up task" }, uuid: "u-" + r.id, timestamp: r.at }));
+    const content = [{ type: "text", text: "made-up reply" }];
+    if (r.toolUse) content.push({ type: "tool_use", id: r.toolUse, name: "Bash", input: { command: "made-up" } });
+    lines.push(JSON.stringify({
+      ...base, type: "assistant", requestId: r.id,
+      message: {
+        id: "msg_" + r.id, type: "message", role: "assistant", model: r.model ?? "claude-sonnet-5-5", content,
+        usage: { input_tokens: r.input ?? 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: r.output ?? 10 },
+      },
+      uuid: "a-" + r.id, timestamp: r.at,
+    }));
+  }
+  return lines.join("\n") + "\n";
+}
+
+// Writes <claudeDir>/projects/<folder>/<parentId>/subagents/[<sub>/]agent-<agentId>.jsonl and, beside it,
+// agent-<agentId>.meta.json = {"agentType":"general-purpose","description":"ZZMETA made-up task","model":"claude-sonnet-5-5"}.
+// Sets both files' times to ageMs ago. Returns the .jsonl path.
+export function putSubAgent(e, { folder = "C--work-sample-project", parentId, agentId, text, sub = "", ageMs = 600000 }) {
+  const dir = path.join(e.claudeDir, "projects", folder, parentId, "subagents", ...(sub ? sub.split("/") : []));
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `agent-${agentId}.jsonl`);
+  const meta = path.join(dir, `agent-${agentId}.meta.json`);
+  fs.writeFileSync(file, text);
+  fs.writeFileSync(meta, JSON.stringify({ agentType: "general-purpose", description: "ZZMETA made-up task", model: "claude-sonnet-5-5" }));
+  setAge(file, ageMs);
+  setAge(meta, ageMs);
+  return file;
+}

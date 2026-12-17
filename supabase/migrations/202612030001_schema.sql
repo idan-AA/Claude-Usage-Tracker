@@ -494,12 +494,13 @@ grant execute on function public.claude_usage_weights() to service_role;
 --   counts  number of Conversations in the range per Account (a null for unmatched)
 --   top     per Conversation: c id, a/an Account id and name, e email, p personal, pr Project,
 --           mc Machine, ms models (most tokens first), start/end/mins, req, in/cw/cr/out token kinds,
---           tot their sum, ctx largest context, tools/terr tool calls and errors, sub has sub-agent rows
+--           tot their sum, ctx largest context, tools/terr tool calls and errors, sub has sub-agent rows,
+--           stot/swt/sreq the sub-agent rows' total tokens, Weighted tokens and requests
 --           k the Machine name as reported (mc is the display name when one is set)
 -- p_opts.pr (Project as stored), p_opts.mc (Machine as reported) and p_opts.models (array of exact
--- model names) are row level filters: they narrow counts, top, projects, models, machines, big and
+-- model names) are row level filters: they narrow counts, top, projects, models, agents, machines, big and
 -- bigc, and never any. Missing or empty means no filter; models that is not an array is ignored.
---   v         result version, 3
+--   v         result version, 4
 --   wt        Weighted tokens (see claude_usage_weights), on top, big, projects, models and machines.
 --   ep        estimated weekly Points = the Account's covered weekly Points times wt over the Account's
 --             Weighted tokens in the range (no row filters); null for unmatched rows.
@@ -515,6 +516,8 @@ grant execute on function public.claude_usage_weights() to service_role;
 --   projects  per Account (null for unmatched) and Project: n Conversations, req, in/cw/cr/out, tot, ctx
 --             largest context; most tokens first, at most 100 per Account
 --   models    per Account and model: n Conversations, req, in/cw/cr/out, tot; most tokens first
+--   agents    per Account (null for unmatched) and agent kind ag ('main' or 'sub'): n Conversations, req,
+--             in/cw/cr/out, tot, wt, ep; follows pr, mc and models like models
 --   machines  per Account and Machine: k as reported, mc display name, n, req, in/cw/cr/out, tot;
 --             most tokens first, at most 100 per Account
 --   big       Conversations whose ctx reaches big_ctx, same fields as top (e only when p_personal,
@@ -690,7 +693,10 @@ conv as (
          sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
          sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, sum(wtk) as wt,
          max(max_context) as ctx, sum(tool_calls)::bigint as tools, sum(tool_errors)::bigint as terr,
-         bool_or(agent = 'sub') as sub
+         bool_or(agent = 'sub') as sub,
+         coalesce(sum(tk) filter (where agent = 'sub'), 0)::bigint as stot,
+         coalesce(sum(wtk) filter (where agent = 'sub'), 0) as swt,
+         coalesce(sum(requests) filter (where agent = 'sub'), 0)::bigint as sreq
     from rr group by conversation_id, aid
 ),
 cm as (
@@ -736,6 +742,17 @@ mdl2 as (
   select mdl.*, case when est.awt > 0 then round(est.wc * mdl.wt / est.awt, 2) when mdl.a is not null then 0 end as ep
     from mdl left join est on est.a = mdl.a
 ),
+agt as (
+  select aid as a, agent as ag, count(distinct conversation_id) as n,
+         sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
+         sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, sum(wtk) as wt
+    from rr group by aid, agent
+),
+agt2 as (
+  select agt.*, case when est.awt > 0 then round(est.wc * agt.wt / est.awt, 2) when agt.a is not null then 0 end as ep
+    from agt left join est on est.a = agt.a
+),
 mch as (
   select g.*, coalesce(nullif(mm2.display_name, ''), g.k) as mc
     from (select aid as a, machine as k, count(distinct conversation_id) as n,
@@ -755,7 +772,7 @@ bg as (
     from cme where ctx >= (select n from thr)
 )
 select jsonb_build_object(
-  'v', 3,
+  'v', 4,
   'since', p_since, 'until', p_until, 'tz', p_tz,
   -- any: stops at the first visible row of the whole table, no range filter.
   'any', exists (select 1
@@ -769,7 +786,8 @@ select jsonb_build_object(
             'c', c, 'a', a, 'an', an, 'e', e, 'p', p, 'pr', pr, 'mc', mc, 'k', mach, 'ms', ms,
             'start', st, 'end', en, 'mins', mins, 'req', req,
             'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot, 'wt', round(wt), 'ep', ep,
-            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub) order by wt desc, tot desc, st, c), '[]'::jsonb)
+            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub,
+            'stot', stot, 'swt', round(swt), 'sreq', sreq) order by wt desc, tot desc, st, c), '[]'::jsonb)
             from ranked where rn <= (select n from lim) or rnw <= (select n from lim)),
   'big_ctx', (select n from thr),
   'projects', (select coalesce(jsonb_agg(jsonb_build_object(
@@ -780,6 +798,10 @@ select jsonb_build_object(
             'a', a, 'm', m, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
             'tot', tot, 'wt', round(wt), 'ep', ep) order by wt desc, tot desc, m), '[]'::jsonb)
             from mdl2),
+  'agents', (select coalesce(jsonb_agg(jsonb_build_object(
+            'a', a, 'ag', ag, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
+            'tot', tot, 'wt', round(wt), 'ep', ep) order by wt desc, tot desc, ag, a), '[]'::jsonb)
+            from agt2),
   'machines', (select coalesce(jsonb_agg(jsonb_build_object(
             'a', a, 'k', k, 'mc', mc, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
             'tot', tot, 'wt', round(wt), 'ep', ep) order by wt desc, tot desc, k), '[]'::jsonb)
@@ -790,7 +812,8 @@ select jsonb_build_object(
             'c', c, 'a', a, 'an', an, 'p', p, 'pr', pr, 'mc', mc, 'k', mach, 'ms', ms,
             'start', st, 'end', en, 'mins', mins, 'req', req,
             'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot, 'wt', round(wt), 'ep', ep,
-            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub)
+            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub,
+            'stot', stot, 'swt', round(swt), 'sreq', sreq)
             || case when p_personal then jsonb_build_object('e', e) else '{}'::jsonb end
             order by ctx desc, tot desc, c), '[]'::jsonb)
             from bg where brn <= (select n from lim)),

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { TEST_KEY, startServer, closedPortUrl, runReporter, assertPost, readLog, makeTranscript, putTranscript, setAge, readState, sweepEnv, runHookFor, postedIds } from "./helpers.mjs";
+import { TEST_KEY, startServer, closedPortUrl, runReporter, assertPost, readLog, makeTranscript, makeSubAgentTranscript, putTranscript, setAge, readState, sweepEnv, runHookFor, postedIds } from "./helpers.mjs";
 
 const F1 = "C--work-project-one";
 const F2 = "C--work-project-two";
@@ -171,13 +171,13 @@ test("S8 a failed post marks nothing; the next run sends everything", async (t) 
   assertAll(ok);
 });
 
-test("S9 only main transcripts are listed: nothing deeper, no other files", async (t) => {
+test("S9 main transcripts and their sub-agent files are read; nothing else", async (t) => {
   const { server, e } = await sweepEnv(t);
   const a = put(e, "conv-a", { folder: F1 });
   const base = path.join(e.claudeDir, "projects");
   const sub = path.join(base, F1, "conv-a", "subagents");
   fs.mkdirSync(sub, { recursive: true });
-  fs.writeFileSync(path.join(sub, "agent-a1.jsonl"), text(e, "agent-a1", 3));
+  fs.writeFileSync(path.join(sub, "agent-a1.jsonl"), makeSubAgentTranscript({ parentId: "conv-a", agentId: "a1", cwd: cwdOf(e), requests: reqs(3, "2026-03-10", "agent-a1-") }));
   fs.mkdirSync(path.join(base, F1, "conv-a", "tool-results"), { recursive: true });
   fs.writeFileSync(path.join(base, F1, "conv-a", "tool-results", "x.txt"), "made-up output");
   fs.mkdirSync(path.join(base, F1, "memory"), { recursive: true });
@@ -188,7 +188,9 @@ test("S9 only main transcripts are listed: nothing deeper, no other files", asyn
   await hook(e, a);
   await hook(e, a);
   assert.deepEqual(postedIds(server), [["conv-a"]]);
-  assert.equal(rowsOf(server.requests[0].body, "conv-a")[0].requests, 2);
+  const rows9 = rowsOf(server.requests[0].body, "conv-a");
+  assert.equal(rows9.find((r) => r.agent === "main").requests, 2);
+  assert.equal(rows9.find((r) => r.agent === "sub").requests, 3);
   assert.deepEqual(Object.keys(readState(e).files), [F1]);
   assert.deepEqual(Object.keys(readState(e).files[F1]), ["conv-a"]);
 });
