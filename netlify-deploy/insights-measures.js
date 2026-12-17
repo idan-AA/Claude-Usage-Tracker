@@ -49,7 +49,12 @@ function computeIns(d, filter, th, at) {
   /* capped models (Fable): weekly points per weekly window, matched to the account's weekly window that resets at the same time */
   const weeklyByEnd = new Map();
   wins.filter((w) => w.kind === "weekly").forEach((w) => weeklyByEnd.set(w.a + "|" + w.e, w));
-  const modelNames = Array.from(new Set(wins.filter((w) => w.kind === "model").map((w) => w.l))).sort();
+  /* a model and its own Model limit are matched by key, never by label: modelId("model:fable") = modelId("scoped:Fable") = "fable", and seven_day_fable is the old-style form */
+  const modelId = (k) => String(k).slice(String(k).indexOf(":") + 1).toLowerCase();
+  const isCapOf = (w, id) => w.kind === "other" && (/^scoped:/.test(w.k) ? modelId(w.k) === id : /^seven_day_/.test(w.k) && w.k.slice(10).replace(/_/g, " ") === id);
+  const modelLast = new Map();
+  wins.filter((w) => w.kind === "model").forEach((w) => { const id = modelId(w.k), o = modelLast.get(id); if (!o || w.end > o.end) modelLast.set(id, { id, name: w.l, end: w.end }); });
+  const modelList = Array.from(modelLast.values()).sort((x, y) => (x.name > y.name) - (x.name < y.name));
   const modelShare = (filterFn) => {
     let m = 0, all = 0;
     wins.filter((w) => w.kind === "model" && filterFn(w)).forEach((w) => {
@@ -59,8 +64,8 @@ function computeIns(d, filter, th, at) {
     return all > 0 ? { m, all, pct: m / all * 100 } : null;
   };
   /* a capped model's own limit (e.g. Weekly / Fable): how full it got, how often it hit 100%, hours spent at 100% */
-  const capStats = (name, filterFn) => {
-    const ws = wins.filter((w) => w.kind === "other" && w.l === "Weekly / " + name && filterFn(w));
+  const capStats = (id, filterFn) => {
+    const ws = wins.filter((w) => isCapOf(w, id) && filterFn(w));
     if (!ws.length) return null;
     const done = ws.filter((w) => w.end <= now);
     const hits = ws.filter((w) => w.hit && new Date(w.hit).getTime() >= since);
@@ -125,16 +130,15 @@ function computeIns(d, filter, th, at) {
     return (i < 0 ? 9 : i) - (j < 0 ? 9 : j) || y.total - x.total;
   });
   /* model and app limits, minus the capped models' own limits (shown with the model share) */
-  const capLabels = new Set(modelNames.map((n) => "Weekly / " + n));
   const realLimit = (k) => /^(seven_day_|scoped:|codex:)/.test(k) || (/^limit:/.test(k) && !/^limit:session:/.test(k));
-  const other = surf.filter((x) => x.kind === "other" && !capLabels.has(x.l) && realLimit(x.k)).sort((x, y) => y.p - x.p);
+  const other = surf.filter((x) => x.kind === "other" && !modelList.some((m) => isCapOf(x, m.id)) && realLimit(x.k)).sort((x, y) => y.p - x.p);
 
   /* models: share of weekly usage and the model's own cap, overall and per account */
-  const models = modelNames.map((name) => {
-    const only = (w) => w.l === name;
-    const per = rows.filter((r) => r.a.provider !== "codex").map((r) => ({ r, share: modelShare((w) => only(w) && w.a === r.a.id), cap: capStats(name, (w) => w.a === r.a.id) }))
+  const models = modelList.map(({ id, name }) => {
+    const only = (w) => modelId(w.k) === id;
+    const per = rows.filter((r) => r.a.provider !== "codex").map((r) => ({ r, share: modelShare((w) => only(w) && w.a === r.a.id), cap: capStats(id, (w) => w.a === r.a.id) }))
       .filter((x) => x.share || x.cap);
-    return { name, share: modelShare(only), cap: capStats(name, () => true), per };
+    return { name, share: modelShare(only), cap: capStats(id, () => true), per };
   });
 
   /* rebalance: an account blocked while another account on the same provider ended that same weekly window under the threshold */

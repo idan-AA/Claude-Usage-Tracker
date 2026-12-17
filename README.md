@@ -69,6 +69,7 @@ The figures behind **Insights** live in `netlify-deploy/insights-measures.js`. T
 Run the tests with `node --test tests/insights/` (Node 18 or newer, nothing to install).
 
 - The sample in `tests/insights/sample.json` is hand-made, with made-up names ("Account A", team "Design") and fake ids. It is never real data.
+- `tests/insights/model-limit-keys.test.js` checks that a model is matched to its own **Model limit** by key, not by label, with its own small hand-made data, so `sample.json` and `expected.json` stay as they are.
 - `tests/insights/expected.json` holds the figures for each sample scenario. It was captured from the page on `main` before the figures moved: `git show main:netlify-deploy/index.html > <tmp file>`, then `node tests/insights/capture.js --page <tmp file>`.
 - `node tests/insights/capture.js` (no flag) writes the same file from `insights-measures.js` instead. Add `--out <file>` to write somewhere else and compare.
 - Re-capture `expected.json` only in a ticket that intentionally changes a figure, and explain the changed figures in that ticket's PR. Never re-capture to make a failing move or refactor pass: a failing test means the figures changed.
