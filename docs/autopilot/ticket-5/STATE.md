@@ -1,8 +1,8 @@
 # Autopilot state (ticket #5)
-Cycle: 1 (ticket #5 "Main agent versus sub-agents")   Phase: PR
+Cycle: 1 (ticket #5 "Main agent versus sub-agents")   Phase: DONE (PR open; NEXT skipped by the session manager)
 Branch: autopilot/ticket-5-sub-agents   Base: autopilot/join-reporter-and-insights (PR #34, at 8ae81fa)
 Worktree: C:/Users/Idan Malka/Desktop/Netlify/.claude/worktrees/ticket-5
-PRs: none yet
+PRs: ticket 5 https://github.com/idan-AA/Claude-Usage-Tracker/pull/35 (open, base autopilot/join-reporter-and-insights)
 Review rounds this cycle: 2 (round 1 PASS with should-fix test gaps + matt-pocock:code-review Standards and Spec; round 2 PASS with one small fix and one test, made by the manager)
 
 ## Wave ledger (current cycle)
@@ -39,6 +39,7 @@ G16 perf-sweep: F1 7259 ms info; F2 388 ms median (< 800); F3 451 (< 1500); F4 5
 G17 rerun: identical counts (7,959 requests, 5,056 sub-agent = structure count; 0 leaks).
 
 ## Log (newest first)
+2026-12-17 | PR | Opened https://github.com/idan-AA/Claude-Usage-Tracker/pull/35 (stacked on #34). NEXT step skipped as instructed.
 2026-12-17 | PR | Round 2 PASS. Final gates G1 to G17 green; G18 done by the round 1 reviewer. Pushing and opening the PR.
 2026-12-17 | CORRECT | Round 1: opus-reviewer PASS (G18 browser check done by the reviewer: admin, viewer with hidden names, owner, 390 px, v 3 note, no console messages). code-review Spec found the hook watchdog gap for >32 MB sweep reads and endpoint test robustness; Standards found duplication (merge rule twice, page helpers) as judgement calls, left as follow-ups. Fix wave A built.
 2026-12-17 | REVIEW | Waves 1 and 2 committed (8d5ee74, 3da31f1). Manager fixes: symlinked subagents folder not followed; per-Account Sub-agents % uses convAgentPct. G16 and G17 recorded above. Spawning opus-reviewer.
