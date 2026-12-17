@@ -24,6 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 
 const USAGE = `Claude usage Reporter
 
@@ -411,6 +412,117 @@ async function dryRun(values) {
   return 0;
 }
 
+// ---------------------------------------------------------------- install (M2, O1, P9, P10)
+
+const HOOK_FILE = "claude-usage-reporter.mjs";
+const toSlash = (p) => p.split(path.sep).join("/");
+
+// Adds the Stop and SessionEnd hooks. Talks to the person directly (never to the log). Returns the exit code; on any
+// refusal nothing has been written.
+async function runInstall(values) {
+  const say = (s) => process.stdout.write(s + "\n");
+  const fail = (s) => { process.stderr.write(s + "\n"); return 1; };
+
+  // 1. Validate.
+  const endpoint = values.endpoint, key = values.key, machine = values.machine, nodePath = values.node;
+  if (typeof endpoint !== "string" || !endpoint) return fail("Give --endpoint <url>.");
+  let url;
+  try { url = new URL(endpoint); } catch { return fail("The endpoint must be an http or https URL."); }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return fail("The endpoint must be an http or https URL.");
+  if (typeof key !== "string" || !key) return fail("Give --key <Reporter key>.");
+  if (key.length > 200 || /\s/.test(key)) return fail("The Reporter key must be 1 to 200 characters with no spaces.");
+  if (machine !== undefined && (machine.length < 1 || machine.length > 200 || /[\u0000-\u001f\u007f]/.test(machine))) {
+    return fail("--machine must be 1 to 200 characters with no control characters.");
+  }
+  if (nodePath !== undefined && (!nodePath.trim() || nodePath.includes('"'))) return fail('--node must be a path without a " character.');
+  const target = path.join(reporterDir(), HOOK_FILE);
+  const bad = /["`$]/;
+  if (bad.test(target) || (nodePath !== undefined && bad.test(nodePath))) {
+    return fail("A path containing \", ` or $ would break the hook command. Use another folder (CLAUDE_CONFIG_DIR) or --node path.");
+  }
+
+  // 2. Read settings.
+  const settingsFile = path.join(claudeDir(), "settings.json");
+  let settings = {};
+  let settingsExisted = false;
+  try {
+    const text = fs.readFileSync(settingsFile, "utf8");
+    settingsExisted = true;
+    let problem = false;
+    try {
+      settings = JSON.parse(text.replace(/^\uFEFF/, ""));
+      if (!isObj(settings)) problem = true;
+      else if (settings.hooks !== undefined && !isObj(settings.hooks)) problem = true;
+      else if (isObj(settings.hooks) && ["Stop", "SessionEnd"].some((ev) => settings.hooks[ev] !== undefined && !Array.isArray(settings.hooks[ev]))) problem = true;
+    } catch { problem = true; }
+    if (problem) return fail(`${settingsFile} is not valid JSON, or its hooks are not shaped as Claude Code expects. Nothing was changed.`);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") return fail(`Could not read ${settingsFile} (${(err && err.code) || "error"}). Nothing was changed.`);
+    settings = {};
+  }
+
+  // 3. Check the key with an empty batch.
+  if (!values["no-check"]) {
+    const res = await postBatch(endpoint, key, { action: "ingest", conversations: [] }, 5000);
+    if (res.status === 200) say("Reporter key accepted.");
+    else if (res.status === 401 || res.status === 403) return fail(`The endpoint refused this Reporter key (HTTP ${res.status}). Nothing was changed.`);
+    else if (res.status) say(`Warning: The key check got HTTP ${res.status}; installing anyway.`);
+    else say(`Warning: Could not reach the endpoint (${res.error}); installing anyway. Reports will be sent once it is reachable.`);
+  }
+
+  // 4. Copy this script next to the config.
+  fs.mkdirSync(reporterDir(), { recursive: true });
+  const self = fileURLToPath(import.meta.url);
+  const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  if (norm(self) !== norm(target)) fs.copyFileSync(self, target);
+
+  // 5. Config (keeps the Machine name already there unless --machine is given).
+  const existing = loadConfig();
+  const config = { endpoint, key };
+  const keepMachine = machine !== undefined ? machine : existing && typeof existing.machine === "string" && existing.machine ? existing.machine : undefined;
+  if (keepMachine !== undefined) config.machine = keepMachine;
+  const cfgFile = configPath();
+  fs.writeFileSync(cfgFile, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  try { fs.chmodSync(cfgFile, 0o600); } catch { /* not supported on this system */ }
+
+  // 6. One-time backup of settings.json.
+  const backup = settingsFile + ".before-usage-reporter";
+  if (settingsExisted && !fs.existsSync(backup)) fs.copyFileSync(settingsFile, backup);
+
+  // 7. Hooks.
+  const command = nodePath !== undefined ? `"${toSlash(nodePath)}" "${toSlash(target)}"` : `node "${toSlash(target)}"`;
+  if (!isObj(settings.hooks)) settings.hooks = {};
+  for (const ev of ["Stop", "SessionEnd"]) {
+    const groups = Array.isArray(settings.hooks[ev]) ? settings.hooks[ev] : [];
+    const next = [];
+    for (const g of groups) {
+      if (isObj(g) && Array.isArray(g.hooks)) {
+        const kept = g.hooks.filter((h) => !(isObj(h) && typeof h.command === "string" && h.command.includes(HOOK_FILE)));
+        if (kept.length === g.hooks.length) next.push(g);
+        else if (kept.length) next.push({ ...g, hooks: kept });
+      } else next.push(g);
+    }
+    next.push({ hooks: [{ type: "command", command, timeout: 30 }] });
+    settings.hooks[ev] = next;
+  }
+
+  // 8. Write settings.json through a temp file.
+  const tmp = settingsFile + ".tmp-usage-reporter";
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n");
+  fs.renameSync(tmp, settingsFile);
+
+  // 9. Tell the person what happened.
+  say("Installed the Claude usage Reporter.");
+  say(`  Script:   ${target}`);
+  say(`  Config:   ${cfgFile}`);
+  say(`  Log:      ${path.join(reporterDir(), "reporter.log")}`);
+  say(`  Hooks:    Stop and SessionEnd in ${settingsFile}`);
+  say(`  Command:  ${command}`);
+  say(`See what would be sent, without sending: ${command} --dry-run --transcript <path to a .jsonl file under ${path.join(claudeDir(), "projects")}>`);
+  say("Remove it by deleting the two hook entries that mention claude-usage-reporter.mjs and the usage-reporter folder.");
+  return 0;
+}
+
 // ---------------------------------------------------------------- command line (I-3)
 
 function usageError() {
@@ -436,8 +548,10 @@ async function main() {
   if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== "install")) return usageError();
   if (positionals[0] === "install") {
     if (values["dry-run"] || dryFlags) return usageError();
-    process.stderr.write("install is not built yet\n");
-    return process.exit(1);
+    let code = 1;
+    try { code = await runInstall(values); } catch (err) { process.stderr.write(`Install failed: ${(err && (err.code || err.name)) || "error"}. Check the files named above.\n`); }
+    process.exitCode = code; // not process.exit: lets piped stdout flush on Windows
+    return;
   }
   if (installFlags) return usageError();
   if (values["dry-run"]) {
