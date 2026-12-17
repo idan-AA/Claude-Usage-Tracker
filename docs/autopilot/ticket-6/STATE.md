@@ -1,7 +1,7 @@
 # Autopilot state (ticket #6)
-Cycle: ticket-6   Phase: PR
+Cycle: ticket-6   Phase: DONE (NEXT skipped as briefed)
 Branch: autopilot/ticket-6-breakdowns   Base: autopilot/cycle-1-conversation-ingest (96d7340, PR #14 open)
-PRs: none yet
+PRs: ticket 6 https://github.com/idan-AA/Claude-Usage-Tracker/pull/25 (open, stacked on #14)
 Review rounds this cycle: 1 (opus-reviewer PASS; matt-pocock:code-review spec and standards)
 
 ## Wave ledger (current cycle)
