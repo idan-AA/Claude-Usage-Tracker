@@ -110,6 +110,14 @@ _Avoid_: Cost, real points
 How much of an **Account**'s weekly **Points** in a range happened during **Active time** with **Conversation** reports.
 _Avoid_: Completeness
 
+**Display name**:
+The name an admin gives a **Machine**; shown everywhere instead of the name the **Reporter** sent.
+_Avoid_: Alias, nickname
+
+**Neutral label**:
+What viewers see instead of a **Project** or **Machine** name when names are hidden, such as "Project 7QKD2M". The same name always gets the same label.
+_Avoid_: Alias, pseudonym, hash
+
 **Agent kind**:
 Whether a part of a **Conversation** was done by the main agent or by a sub-agent it started. Not the **Reporter**.
 _Avoid_: Agent type, worker
