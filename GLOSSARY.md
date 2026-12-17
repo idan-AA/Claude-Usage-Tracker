@@ -99,8 +99,16 @@ The most input plus cache tokens sent in one request of a **Conversation**. Insi
 _Avoid_: Context size, window
 
 **Weighted tokens**:
-One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count.
+One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count. 1 = one fresh input token on Opus 5.5, weighed by public API price ratios.
 _Avoid_: Cost, credits, score
+
+**Estimated Points**:
+A **Conversation**'s share of its **Account**'s weekly **Points**, worked out from **Weighted tokens**. An estimate.
+_Avoid_: Cost, real points
+
+**Coverage**:
+How much of an **Account**'s weekly **Points** in a range happened during **Active time** with **Conversation** reports.
+_Avoid_: Completeness
 
 **Agent kind**:
 Whether a part of a **Conversation** was done by the main agent or by a sub-agent it started. Not the **Reporter**.
