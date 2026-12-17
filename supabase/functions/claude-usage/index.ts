@@ -364,13 +364,16 @@ async function codexUsage(acc: any) {
 // model (weekly points used by a model that has its own cap, e.g. Fable), extra (paid extra usage credits),
 // spend (usage credits in dollars, used_usd) or other (model or app limits).
 // Precise percents are used when the provider gives them, so point totals are not rounded on every check.
-// The same rows feed the account cards (claudeCard): this is the only code that reads a Claude usage response.
+// The same rows feed the account cards (claudeCard, codexCard): claudeRows is the only code that reads a Claude usage response,
+// codexRows the only code that reads stored Codex windows. Blocked is decided once, in availabilityOf.
 // When nothing changed since the last row, a new row is only written every IDLE_SNAPSHOT_MS, to save space.
 const SNAPSHOT_MS = 4 * 60_000;
 const IDLE_SNAPSHOT_MS = 30 * 60_000;
 const RAW_EVERY_MS = 60 * 60_000;
 const isNum = (n: unknown): n is number => typeof n === "number" && isFinite(n);
 const humanize = (k: string) => { const s = k.replace(/_/g, " ").trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
+// Only the Session limit and the Weekly limit can make an Account Blocked (glossary).
+const countsTowardBlocked = (kind: string): boolean => kind === "session" || kind === "weekly";
 export type LimitRow = {
   key: string;
   label: string;
@@ -386,7 +389,7 @@ export type LimitRow = {
 };
 export type Availability = { percent: number | null; blocked: boolean; until: string | null };
 export type ProductShare = { key: string; label: string; percent: number };
-export type ClaudeCard = { limits: LimitRow[]; availability: Availability; session_resets_at: string | null; product_shares: ProductShare[] };
+export type AccountCard = { limits: LimitRow[]; availability: Availability; session_resets_at: string | null; product_shares: ProductShare[] };
 type ClaudeRow = {
   key: string; label: string; kind: string; percent: number | null; resets_at: string | null; facts: Record<string, unknown>;
   blocks: boolean; no_session: boolean; not_in_use: boolean; critical: boolean; card_only: boolean;
@@ -400,7 +403,7 @@ function claudeRows(usage: any): ClaudeRow[] {
     seen.add(key);
     out.push({
       key, label, kind, percent: p, resets_at: typeof r === "string" ? r : null, facts: facts || {},
-      blocks: kind === "session" || kind === "weekly", no_session: false,
+      blocks: countsTowardBlocked(kind), no_session: false,
       not_in_use: !!marks?.not_in_use, critical: !!marks?.critical, card_only: false,
     });
   };
@@ -474,24 +477,46 @@ function claudeRows(usage: any): ClaudeRow[] {
   }
   return out;
 }
+type CodexRow = { key: string; label: string; kind: "session" | "weekly" | "other"; percent: number; resets_at: string | null; minutes: number | null };
+// A Codex window: the main bucket (Codex) of 600 minutes or less is the Session limit, its 10080-minute window the Weekly limit;
+// anything else, including every additional bucket, is other.
+function codexRows(windows: unknown[]): CodexRow[] {
+  const out: CodexRow[] = [];
+  for (const w of windows as any[]) {
+    if (!isNum(w?.percent)) continue;
+    const main = w.bucket === "Codex";
+    const kind = main && w.minutes === 10080 ? "weekly" : main && isNum(w.minutes) && w.minutes <= 600 ? "session" : "other";
+    const dur = w.minutes === 10080 ? "Weekly" : isNum(w.minutes) && w.minutes % 60 === 0 ? `${w.minutes / 60}-hour` : w.minutes ? `${w.minutes}-minute` : humanize(String(w.slot || ""));
+    out.push({ key: w.key, label: `${w.bucket} / ${dur}`, kind, percent: w.percent, resets_at: w.resets_at ?? null, minutes: w.minutes ?? null });
+  }
+  return out;
+}
 export function meterRows(usage: any): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   if (!usage || typeof usage !== "object") return out;
-  if (Array.isArray(usage.codex_windows)) {
-    for (const w of usage.codex_windows) {
-      if (!isNum(w?.percent)) continue;
-      const main = w.bucket === "Codex";
-      const kind = main && w.minutes === 10080 ? "weekly" : main && isNum(w.minutes) && w.minutes <= 600 ? "session" : "other";
-      const dur = w.minutes === 10080 ? "Weekly" : isNum(w.minutes) && w.minutes % 60 === 0 ? `${w.minutes / 60}-hour` : w.minutes ? `${w.minutes}-minute` : humanize(String(w.slot || ""));
-      out.push({ key: w.key, label: `${w.bucket} / ${dur}`, kind, percent: w.percent, resets_at: w.resets_at ?? null, minutes: w.minutes ?? null });
-    }
-    return out;
-  }
+  if (Array.isArray(usage.codex_windows)) return codexRows(usage.codex_windows);
   return claudeRows(usage).filter((r) => !r.card_only).map((r) => ({ key: r.key, label: r.label, kind: r.kind, percent: r.percent, resets_at: r.resets_at, ...r.facts }));
+}
+// The Account's availability from its Limits: the highest percent among the rows that count toward Blocked,
+// Blocked at 100%, available again at the latest reset among the full ones.
+function availabilityOf(limits: LimitRow[]): Availability {
+  const counting = limits.filter((r) => r.blocks && !r.no_session && isNum(r.percent));
+  let availability: Availability = { percent: null, blocked: false, until: null };
+  if (counting.length) {
+    const percent = Math.max(...counting.map((r) => r.percent as number));
+    let until: string | null = null, best = -Infinity;
+    for (const r of counting) {
+      if ((r.percent as number) < 100 || !r.resets_at) continue;
+      const t = Date.parse(r.resets_at);
+      if (!isNaN(t) && t > best) { best = t; until = r.resets_at; }
+    }
+    availability = { percent, blocked: percent >= 100, until };
+  }
+  return availability;
 }
 // What a Claude account card shows, drawn from the same rows. Blocked counts only the Session limit and the Weekly limit:
 // a full Model limit or any other Limit never makes an Account Blocked.
-export function claudeCard(usage: unknown, withCredits: boolean): ClaudeCard {
+export function claudeCard(usage: unknown, withCredits: boolean): AccountCard {
   const rank = (k: string) => k === "five_hour" ? 0 : k === "seven_day" ? 1 : k.startsWith("scoped:") ? 2 : k.startsWith("seven_day_") ? 3 : k.startsWith("limit:") ? 4 : k === "extra_usage" ? 5 : 4;
   const rows = claudeRows(usage)
     .filter((r) => ["session", "weekly", "other", "extra"].includes(r.kind))
@@ -509,18 +534,7 @@ export function claudeCard(usage: unknown, withCredits: boolean): ClaudeCard {
     }
     return row;
   });
-  const counting = limits.filter((r) => r.blocks && !r.no_session && isNum(r.percent));
-  let availability: Availability = { percent: null, blocked: false, until: null };
-  if (counting.length) {
-    const percent = Math.max(...counting.map((r) => r.percent as number));
-    let until: string | null = null, best = -Infinity;
-    for (const r of counting) {
-      if ((r.percent as number) < 100 || !r.resets_at) continue;
-      const t = Date.parse(r.resets_at);
-      if (!isNaN(t) && t > best) { best = t; until = r.resets_at; }
-    }
-    availability = { percent, blocked: percent >= 100, until };
-  }
+  const availability = availabilityOf(limits);
   const five = limits.find((r) => r.key === "five_hour");
   const bd = (usage as any)?.seven_day_breakdown;
   const product_shares: ProductShare[] = (bd && Array.isArray(bd.rows) ? bd.rows : [])
@@ -528,6 +542,23 @@ export function claudeCard(usage: unknown, withCredits: boolean): ClaudeCard {
     .map((r: any) => ({ key: String(r.key || ""), label: String(r.display_name || humanize(String(r.key || "Other"))), percent: r.percent as number }))
     .sort((a: ProductShare, b: ProductShare) => b.percent - a.percent);
   return { limits, availability, session_resets_at: five && !five.no_session ? five.resets_at : null, product_shares };
+}
+// What a Codex account card shows, drawn from the same rows as Codex history. Codex reports no Products and no markers.
+export function codexCard(usage: unknown): AccountCard {
+  const u = usage as any;
+  const windows = u && typeof u === "object" && Array.isArray(u.codex_windows) ? u.codex_windows : [];
+  const rank = (k: string) => k === "session" ? 0 : k === "weekly" ? 1 : 2;
+  const limits: LimitRow[] = codexRows(windows)
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r.kind) - rank(b.r.kind) || a.i - b.i)
+    .map(({ r }) => ({
+      // History keeps whatever reset was stored (codexRows is unchanged on purpose); the card takes only a time string.
+      key: r.key, label: r.label, kind: r.kind, percent: r.percent,
+      resets_at: typeof r.resets_at === "string" ? r.resets_at : null,
+      blocks: countsTowardBlocked(r.kind), no_session: false, not_in_use: false, critical: false,
+    }));
+  const session = limits.find((r) => r.kind === "session");
+  return { limits, availability: availabilityOf(limits), session_resets_at: session ? session.resets_at : null, product_shares: [] };
 }
 async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unknown>) {
   const last = acc.last_snapshot_at ? new Date(acc.last_snapshot_at).getTime() : 0;
@@ -606,7 +637,7 @@ function publicView(a: any, role: Role = "admin") {
     usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
     team: a.team || "", monthly_cost: !admin || a.monthly_cost == null ? null : Number(a.monthly_cost),
     personal: !!a.personal,
-    ...(a.provider === "codex" ? {} : claudeCard(a.last_usage, admin)),
+    ...(a.provider === "codex" ? codexCard(a.last_usage) : claudeCard(a.last_usage, admin)),
   };
 }
 

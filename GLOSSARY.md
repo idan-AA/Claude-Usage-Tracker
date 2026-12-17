@@ -23,7 +23,7 @@ A cap the provider sets on an **Account**, reported as the percent of it used an
 _Avoid_: Quota, meter, rate limit
 
 **Session limit**:
-The **Limit** over a rolling 5-hour stretch.
+The **Limit** over a rolling 5-hour stretch. On Codex, the main bucket's window of 10 hours or less.
 _Avoid_: 5-hour limit, short limit
 
 **Weekly limit**:

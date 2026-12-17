@@ -1,4 +1,4 @@
-// Endpoint tests for the Limits that the account list sends with each Claude Account.
+// Endpoint tests for the Limits that the account list sends with each Claude Account (Codex in codex_limits_test.ts).
 // They call the served function over HTTP only and never import from supabase/functions/.
 // Each hand-made provider response is stored in last_usage of a test Account whose
 // last_fetched_at is far in the future, so the function answers from the stored response and
@@ -126,13 +126,14 @@ Deno.test("E7 Extra usage credits go to the owner and admin, not the viewer", OP
   assert(!("monthly_limit" in x), "viewer has no monthly_limit");
 });
 
-Deno.test("E8 a Codex Account has none of the new fields", OPTS, async () => {
+Deno.test("E8 a Codex Account with no usage yet gets an empty card in the same shape", OPTS, async () => {
   const r = await list(env.keys.admin);
   assertEquals(r.status, 200);
   // deno-lint-ignore no-explicit-any
   const a = r.json.accounts.find((x: any) => x.id === env.codex.id);
   assert(a, "the Codex Account is in the list");
-  for (const f of ["limits", "availability", "session_resets_at", "product_shares"]) {
-    assert(!(f in a), `Codex Account has no ${f}`);
-  }
+  assertEquals(a.limits, []);
+  assertEquals(a.availability, { percent: null, blocked: false, until: null });
+  assertEquals(a.session_resets_at, null);
+  assertEquals(a.product_shares, []);
 });
