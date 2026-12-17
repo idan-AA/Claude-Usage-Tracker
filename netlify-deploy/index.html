@@ -353,6 +353,29 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
     <p class="note">The monthly price of each subscription turns usage into cost per use and unused spend. Teams group accounts in Insights. Changes save as you type.</p>
     <div class="cost-row hint-muted"><span>Account</span><span>Team</span><span>Monthly cost ($)</span></div>
     <div id="costList" class="opt-list"></div>
+    <section id="machBox" aria-labelledby="machTitle">
+      <h3 class="th-head" id="machTitle">Machines</h3>
+      <p class="note">Each Machine runs the Reporter, which sends Conversation reports after each turn in Claude Code. Set one up with the command below.</p>
+      <div class="th-row"><label for="machKey">Reporter key</label>
+        <input class="field" id="machKey" type="password" readonly spellcheck="false" style="width:auto;flex:1;min-width:0;font-family:ui-monospace,monospace" autocomplete="off" data-1p-ignore data-lpignore="true">
+      </div>
+      <div class="dlg-actions" style="justify-content:flex-start;flex-wrap:wrap">
+        <button class="btn small" id="machKeyShow" type="button" aria-pressed="false">Show key</button>
+        <button class="btn small" id="machKeyCopy" type="button">Copy key</button>
+        <button class="btn small" id="machKeyNew" type="button">Replace key</button>
+      </div>
+      <label for="machCmd" class="hint-muted" style="display:block;margin-top:10px;font-size:13px">Setup command: run it in a terminal on the Machine (Node 18 or later)</label>
+      <textarea class="field" id="machCmd" rows="4" readonly spellcheck="false" style="width:100%;font-family:ui-monospace,monospace;font-size:12px;resize:vertical" data-1p-ignore data-lpignore="true"></textarea>
+      <div class="dlg-actions" style="justify-content:flex-start;flex-wrap:wrap">
+        <button class="btn small" id="machCmdCopy" type="button">Copy command</button>
+      </div>
+      <p class="note">Add <code>--machine "a name"</code> to choose the Machine's name; running it again is safe. Then finish a turn in Claude Code and the Machine shows below. Full steps: <a href="https://github.com/idan-AA/Claude-Usage-Tracker#setting-up-the-reporter-on-a-machine" target="_blank" rel="noopener">Setting up the Reporter on a Machine</a>.</p>
+      <div id="machList" class="opt-list" style="margin-top:8px"></div>
+      <h3 class="th-head">Names on view-only links</h3>
+      <label class="th-row" style="cursor:pointer"><input type="checkbox" id="hideNames"> Hide Project and Machine names from view-only links</label>
+      <p class="note">Viewers then see neutral labels such as "Project 7QKD2M" instead. Admins and the owner always see the real names. Open view-only pages change when they reload.</p>
+      <div class="share-status" id="machStatus" role="status"></div>
+    </section>
     <h3 class="th-head">Suggestions</h3>
     <p class="note">When an account counts as underused or as needing more room. Applies for everyone who views Insights.</p>
     <div class="th-row">
@@ -752,6 +775,8 @@ function setupBanner() {
   if (!(sv.version >= 5)) return "The Supabase function is older than this page, so Conversation reports are not shown in Insights. Redeploy supabase/functions/claude-usage, then reload.";
   const st = sv.setup || {};
   if (st.reconnect === false || st.history === false || st.report === false || st.personal === false || st.conversations === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
+  if (st.machines === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
+  if (!(sv.version >= 6)) return "The Supabase function is older than this page, so Machines in Costs & teams and hiding names from view-only links are not available. Redeploy supabase/functions/claude-usage, then reload.";
   return "";
 }
 function errorHtml(a) {
@@ -1593,6 +1618,16 @@ function convMixHtml(models, accs, W) {
   }).join("");
   return bar(byFam, total, true) + legend + '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><tbody>' + per + "</tbody></table></div>";
 }
+/* the plain empty state: nothing reported ever (never) or nothing in the range in view */
+function convEmptyHtml(never) {
+  const text = never
+    ? "No Machine has sent Conversation reports yet, so there is nothing to show here."
+    : "No Conversation reports in this range" + (INS.filter !== "" ? " for this selection" : "") + ". This is not zero usage: only Machines with the Reporter set up send reports.";
+  const pointer = isAdmin()
+    ? '<p class="note"><button type="button" class="btn small" data-conv-setup>Set up a Machine</button></p>'
+    : '<p class="note">An admin sets up the Reporter on each Machine under Costs &amp; teams.</p>';
+  return '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><p class="empty-note" style="margin:0">' + text + "</p>" + pointer + "</div>";
+}
 function convHtml(d) {
   const C = d.conversations;
   const head = '<div class="ins-sec"><h3>Where can usage be cut?</h3>';
@@ -1606,7 +1641,7 @@ function convHtml(d) {
   const F = INS.conv;
   const accs = insAccounts(d);
   const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
-  if (!C.any) return head + '<p class="empty-note" style="margin:0">No Machine has sent Conversation reports yet.</p></div>';
+  if (!C.any) return convEmptyHtml(true);
   const src = F ? (F.data && F.data.conversations) || {} : C;
   const W = convW(C), Ws = convW(src);
   const sk = Ws ? (INS.convSort === "tot" ? "tot" : "wt") : "tot";
@@ -1614,10 +1649,12 @@ function convHtml(d) {
   const srcCov = convCov(src);
   if (Ws) rows = rows.slice().sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (String(x.start) < String(y.start) ? -1 : String(x.start) > String(y.start) ? 1 : 0) || (String(x.c) < String(y.c) ? -1 : String(x.c) > String(y.c) ? 1 : 0));
   const total = sum((src.counts || []).filter((x) => keep(x.a)), (x) => x.n);
+  if (!F && total === 0) return convEmptyHtml(false);
   let note = "";
+  if (src.hidden_names === true || C.hidden_names === true) note += '<p class="note">Project and Machine names are hidden on view-only links.</p>';
   if (F) {
     const lab = F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
-    note = '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
+    note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
   }
   if (W) {
     const partial = (C.cov || []).filter((x) => x && keep(x.a) && Number(x.w) > 0 && Number(x.wc) < 0.95 * Number(x.w)).length;
@@ -2035,6 +2072,157 @@ $("shareNew").onclick = async () => {
 };
 $("shareDone").onclick = () => $("shareDlg").close();
 $("shareDlg").addEventListener("close", disarmShare);
+
+/* Machines in Costs & teams (admin) */
+const MACH_REPO = "https://github.com/idan-AA/Claude-Usage-Tracker";
+const MACH_STALE_DAYS = 3;
+let machKeyVal = "", machShown = false, machArmed = false, machArmTimer = null, machDirty = false, machSeq = 0;
+const machTimers = Object.create(null);
+const machInfo = { now: null, owner: false, by: new Map() };
+function machCmdText(endpoint, key) {
+  return ["git clone " + MACH_REPO, "cd Claude-Usage-Tracker", 'node reporter/claude-usage-reporter.mjs install --endpoint "' + endpoint + '" --key "' + key + '"'].join("\n");
+}
+/* whole days between the Machine's last report and the server's clock; null when either is missing */
+function machAgo(at, now) {
+  if (!at || !now) return null;
+  const a = Date.parse(at), n = Date.parse(now);
+  if (isNaN(a) || isNaN(n)) return null;
+  return Math.floor((n - a) / 86400000);
+}
+function machLeftHtml(m, now, owner) {
+  const k = m.k == null ? "" : m.k;
+  const ago = machAgo(m.at, now);
+  const n30 = Number(m.n30) || 0;
+  let h = "<strong>" + esc(m.mc || k) + "</strong>";
+  if (m.d) h += '<div class="gone">Reported as ' + esc(k) + "</div>";
+  h += '<div class="gone">' + (m.at ? "Last report " + esc(fmtWhen(m.at)) : "Last report unknown") + (m.ver ? ", Claude Code " + esc(m.ver) : "") + ", " + n30 + (n30 === 1 ? " Conversation" : " Conversations") + " in 30 days</div>";
+  if (ago != null && ago >= MACH_STALE_DAYS) h += '<span style="display:inline-block;margin-top:2px;font-size:12px;color:var(--warn-text);background:var(--warn-bg);border-radius:6px;padding:1px 6px">Not reporting for ' + ago + (ago === 1 ? " day" : " days") + "</span>";
+  if (owner && m.own) h += '<div class="gone">Only you see this Machine: its reports are for Personal accounts or emails not connected to an Account.</div>';
+  return h;
+}
+function machRowHtml(m, now, owner) {
+  const k = m.k == null ? "" : m.k;
+  return '<div class="cost-row" style="grid-template-columns:minmax(0,1fr) minmax(0,170px)" data-mach="' + esc(k) + '"><div data-mach-left style="overflow-wrap:anywhere">' + machLeftHtml(m, now, owner) + "</div>" +
+    '<input class="field" data-mach-name maxlength="60" value="' + esc(m.d || "") + '" placeholder="' + esc(k) + '" aria-label="Display name for ' + esc(k) + '" autocomplete="off" data-1p-ignore data-lpignore="true"></div>';
+}
+function machListHtml(list, now, owner) {
+  if (!list || !list.length) return '<p class="empty-note">No Machine has sent reports yet. Run the setup command above on a Machine, then finish a turn in Claude Code.</p>';
+  return '<div class="cost-row hint-muted" style="grid-template-columns:minmax(0,1fr) minmax(0,170px)"><span>Machine</span><span>Display name</span></div>' + list.map((m) => machRowHtml(m, now, owner)).join("");
+}
+function machDisarm() {
+  clearTimeout(machArmTimer); machArmed = false;
+  $("machKeyNew").textContent = "Replace key"; $("machKeyNew").classList.remove("danger-armed");
+}
+function machPaint() {
+  $("machKey").type = machShown ? "text" : "password";
+  $("machKey").value = machKeyVal;
+  $("machCmd").value = machCmdText(API, machShown ? machKeyVal : "********");
+  $("machKeyShow").textContent = machShown ? "Hide key" : "Show key";
+  $("machKeyShow").setAttribute("aria-pressed", String(machShown));
+  const none = !machKeyVal;
+  $("machKeyShow").disabled = none; $("machKeyCopy").disabled = none; $("machKeyNew").disabled = none; $("machCmdCopy").disabled = none;
+}
+function machErr(e) {
+  if (e && e.status === 401) { lock("Wrong key"); return ""; }
+  return /unknown action/i.test((e && e.message) || "") ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to manage Machines here." : (e && e.message) || "Something went wrong";
+}
+async function machLoad() {
+  if (!isAdmin()) return;
+  const seq = ++machSeq;
+  machShown = false; machKeyVal = ""; machDirty = false; machDisarm();
+  $("hideNames").checked = state.prefs.hide_names === true;
+  $("machStatus").textContent = "Loading…";
+  $("machList").innerHTML = "";
+  machPaint();
+  const [kr, mr] = await Promise.allSettled([call("get_reporter_key", {}), call("machines", {})]);
+  if (seq !== machSeq) return;
+  let msg = "";
+  if (kr.status === "fulfilled") machKeyVal = String(kr.value.reporter_key || "");
+  else msg = machErr(kr.reason);
+  if (mr.status === "fulfilled") {
+    const r = mr.value;
+    machInfo.now = r.now; machInfo.owner = isOwner(); machInfo.by = new Map((r.machines || []).map((m) => [m.k, m]));
+    $("machList").innerHTML = machListHtml(r.machines || [], r.now, isOwner());
+  } else if (!msg) msg = machErr(mr.reason);
+  $("machStatus").textContent = msg;
+  machPaint();
+}
+$("insCosts").addEventListener("click", machLoad);
+$("machKeyShow").addEventListener("click", () => { machShown = !machShown; machPaint(); });
+$("machKeyCopy").addEventListener("click", () => {
+  const fallback = () => { machShown = true; machPaint(); $("machKey").focus(); $("machKey").select(); $("machStatus").textContent = "Press Ctrl+C / Cmd+C to copy"; };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(machKeyVal).then(() => { $("machStatus").textContent = "Key copied"; }, fallback);
+  else fallback();
+});
+$("machCmdCopy").addEventListener("click", () => {
+  const txt = machCmdText(API, machKeyVal);
+  const fallback = () => { $("machCmd").value = txt; $("machCmd").focus(); $("machCmd").select(); $("machStatus").textContent = "Press Ctrl+C / Cmd+C to copy"; };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => { $("machStatus").textContent = "Command copied"; }, fallback);
+  else fallback();
+});
+$("machKeyNew").addEventListener("click", async () => {
+  if (!machArmed) {
+    machArmed = true;
+    $("machKeyNew").textContent = "Click again: every Machine stops reporting until set up again"; $("machKeyNew").classList.add("danger-armed");
+    machArmTimer = setTimeout(machDisarm, 5000);
+    return;
+  }
+  machDisarm();
+  $("machKeyNew").disabled = true; $("machStatus").textContent = "Making a new key…";
+  try {
+    const r = await call("rotate_reporter_key", {});
+    if (!r.reporter_key) throw new Error("No key returned");
+    machKeyVal = String(r.reporter_key);
+    $("machStatus").textContent = "New key ready. The old key stopped working: run the setup command again on every Machine.";
+  } catch (e) { $("machStatus").textContent = ""; handleErr(e); }
+  finally { machPaint(); }
+});
+$("machList").addEventListener("input", (ev) => {
+  const inp = ev.target.closest && ev.target.closest("[data-mach-name]");
+  if (!inp) return;
+  const row = inp.closest("[data-mach]");
+  if (!row) return;
+  const k = row.getAttribute("data-mach");
+  clearTimeout(machTimers[k]);
+  $("machStatus").textContent = "Saving…";
+  machTimers[k] = setTimeout(async () => {
+    try {
+      const r = await call("rename_machine", { name: k, display_name: inp.value });
+      const m = machInfo.by.get(k);
+      if (m) { m.d = r.d; m.mc = r.mc; }
+      const left = row.querySelector("[data-mach-left]");
+      if (left && m) left.innerHTML = machLeftHtml(m, machInfo.now, machInfo.owner);
+      machDirty = true;
+      $("machStatus").textContent = "Saved";
+    } catch (e) {
+      if (e && e.status === 401) { lock("Wrong key"); return; }
+      $("machStatus").textContent = (e && e.message) || "Something went wrong";
+    }
+  }, 600);
+});
+$("hideNames").addEventListener("change", async () => {
+  const box = $("hideNames"), on = box.checked;
+  box.disabled = true; $("machStatus").textContent = "Saving…";
+  try {
+    await call("set_hide_names", { on });
+    if (on) state.prefs.hide_names = true; else delete state.prefs.hide_names;
+    $("machStatus").textContent = "Saved";
+  } catch (e) {
+    box.checked = !on;
+    if (e && e.status === 401) { lock("Wrong key"); return; }
+    $("machStatus").textContent = (e && e.message) || "Something went wrong";
+  } finally { box.disabled = false; }
+});
+$("costDlg").addEventListener("close", () => {
+  machSeq++;
+  machKeyVal = ""; machShown = false; machDisarm(); machPaint();
+  if (machDirty && INS.open) { machDirty = false; loadIns(); }
+});
+$("insBody").addEventListener("click", (ev) => {
+  if (!ev.target.closest("[data-conv-setup]") || !isAdmin()) return;
+  $("insCosts").click();
+  setTimeout(() => { const b = $("machBox"); if (b && b.scrollIntoView) b.scrollIntoView({ block: "start" }); }, 0);
+});
 
 /* boot */
 (async function init() {

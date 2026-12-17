@@ -495,6 +495,7 @@ grant execute on function public.claude_usage_weights() to service_role;
 --   top     per Conversation: c id, a/an Account id and name, e email, p personal, pr Project,
 --           mc Machine, ms models (most tokens first), start/end/mins, req, in/cw/cr/out token kinds,
 --           tot their sum, ctx largest context, tools/terr tool calls and errors, sub has sub-agent rows
+--           k the Machine name as reported (mc is the display name when one is set)
 -- p_opts.pr (Project as stored), p_opts.mc (Machine as reported) and p_opts.models (array of exact
 -- model names) are row level filters: they narrow counts, top, projects, models, machines, big and
 -- bigc, and never any. Missing or empty means no filter; models that is not an array is ignored.
@@ -765,7 +766,7 @@ select jsonb_build_object(
   'counts', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n)), '[]'::jsonb)
                from (select a, count(*) as n from conv group by a) q),
   'top', (select coalesce(jsonb_agg(jsonb_build_object(
-            'c', c, 'a', a, 'an', an, 'e', e, 'p', p, 'pr', pr, 'mc', mc, 'ms', ms,
+            'c', c, 'a', a, 'an', an, 'e', e, 'p', p, 'pr', pr, 'mc', mc, 'k', mach, 'ms', ms,
             'start', st, 'end', en, 'mins', mins, 'req', req,
             'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot, 'wt', round(wt), 'ep', ep,
             'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub) order by wt desc, tot desc, st, c), '[]'::jsonb)
@@ -786,7 +787,7 @@ select jsonb_build_object(
   'bigc', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n)), '[]'::jsonb)
              from (select a, count(*) as n from bg group by a) q),
   'big', (select coalesce(jsonb_agg(jsonb_build_object(
-            'c', c, 'a', a, 'an', an, 'p', p, 'pr', pr, 'mc', mc, 'ms', ms,
+            'c', c, 'a', a, 'an', an, 'p', p, 'pr', pr, 'mc', mc, 'k', mach, 'ms', ms,
             'start', st, 'end', en, 'mins', mins, 'req', req,
             'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot, 'wt', round(wt), 'ep', ep,
             'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub)
@@ -805,6 +806,104 @@ $fn$;
 
 revoke all on function public.claude_usage_conversations_report(timestamptz, timestamptz, text, boolean, jsonb) from public, anon, authenticated;
 grant execute on function public.claude_usage_conversations_report(timestamptz, timestamptz, text, boolean, jsonb) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Machines for Costs & teams, as JSON. The owner (p_personal true) gets every Machine with its own
+-- last report time. Everyone else gets only Machines with at least one shared report (matched to a
+-- Claude Account that is not personal, the same rule as claude_usage_conversations_report), and
+-- their times, version and counts come from shared reports only, so personal activity never shows.
+--   machines  k name as reported, d display name, mc display name or k, at last report, first first
+--             report, ver Claude Code version, n30 Conversations in the last 30 days, own (owner only)
+--             true when the Machine has no shared report; latest report first.
+create or replace function public.claude_usage_machine_list(p_personal boolean default false)
+returns jsonb
+language sql stable
+set search_path = public
+as $fn$
+with
+acc_now as (
+  select lower(account_email) as em, id, personal, created_at as at
+    from public.claude_usage_accounts
+   where provider = 'claude' and account_email <> ''
+),
+pick as (select distinct on (em) em, id from acc_now order by em, at, id),
+priv as (select em, bool_or(personal) as pers from acc_now group by em),
+r as (
+  select c.machine, c.conversation_id, c.client_version, c.last_at, c.updated_at, c.received_at,
+         (pick.id is not null and not coalesce(priv.pers, false)) as shared
+    from public.claude_usage_conversations c
+    left join pick on pick.em = lower(c.account_email)
+    left join priv on priv.em = lower(c.account_email)
+),
+vis as (
+  select machine,
+         max(updated_at) as at, min(received_at) as first,
+         (array_agg(client_version order by last_at desc))[1] as ver,
+         count(distinct conversation_id) filter (where last_at >= now() - interval '30 days') as n30,
+         bool_or(shared) as sh
+    from r
+   where p_personal or shared
+   group by machine
+),
+lst as (
+  select m.name as k, m.display_name as d,
+         coalesce(nullif(m.display_name, ''), m.name) as mc,
+         case when p_personal then m.last_reported_at else vis.at end as at,
+         case when p_personal then m.first_seen_at else vis.first end as first,
+         case when p_personal then m.last_version else vis.ver end as ver,
+         coalesce(vis.n30, 0) as n30,
+         not coalesce(vis.sh, false) as own
+    from public.claude_usage_machines m
+    left join vis on vis.machine = m.name
+   where p_personal or vis.machine is not null
+)
+select jsonb_build_object(
+  'v', 1,
+  'now', now(),
+  'machines', (select coalesce(jsonb_agg(
+      jsonb_build_object('k', k, 'd', d, 'mc', mc, 'at', at, 'first', first, 'ver', ver, 'n30', n30)
+      || case when p_personal then jsonb_build_object('own', own) else '{}'::jsonb end
+      order by at desc nulls last, k), '[]'::jsonb)
+    from lst)
+);
+$fn$;
+
+revoke all on function public.claude_usage_machine_list(boolean) from public, anon, authenticated;
+grant execute on function public.claude_usage_machine_list(boolean) to service_role;
+
+-- The distinct Project and Machine names of the reports claude_usage_conversations_report counts
+-- for this range and caller. The edge function uses it to turn a neutral label back into a name.
+create or replace function public.claude_usage_conversation_names(
+  p_since timestamptz, p_until timestamptz, p_personal boolean default false
+) returns jsonb
+language sql stable
+set search_path = public
+as $fn$
+with
+acc_now as (
+  select lower(account_email) as em, id, personal, created_at as at
+    from public.claude_usage_accounts
+   where provider = 'claude' and account_email <> ''
+),
+pick as (select distinct on (em) em, id from acc_now order by em, at, id),
+priv as (select em, bool_or(personal) as pers from acc_now group by em),
+rv as (
+  select c.project, c.machine
+    from public.claude_usage_conversations c
+    left join pick on pick.em = lower(c.account_email)
+    left join priv on priv.em = lower(c.account_email)
+   where c.day >= (p_since at time zone 'UTC')::date - 1 and c.day <= (p_until at time zone 'UTC')::date
+     and c.last_at >= p_since and c.first_at < p_until
+     and (p_personal or (pick.id is not null and not coalesce(priv.pers, false)))
+)
+select jsonb_build_object(
+  'pr', (select coalesce(jsonb_agg(p order by p), '[]'::jsonb) from (select distinct project as p from rv) q),
+  'mc', (select coalesce(jsonb_agg(m order by m), '[]'::jsonb) from (select distinct machine as m from rv) q)
+);
+$fn$;
+
+revoke all on function public.claude_usage_conversation_names(timestamptz, timestamptz, boolean) from public, anon, authenticated;
+grant execute on function public.claude_usage_conversation_names(timestamptz, timestamptz, boolean) to service_role;
 
 -- ---------------------------------------------------------------------------
 -- Every 5 minutes, ask the edge function to check every account. This records
