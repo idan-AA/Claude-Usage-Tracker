@@ -12,6 +12,7 @@ major_version = 17
 [db.migrations]
 # Off on purpose: the database script schedules a job that calls the hosted function.
 # The tests apply the script themselves with that URL replaced. See README "Running the tests".
+# This also means supabase db push and db reset apply nothing: production is set up in the SQL editor.
 enabled = false
 
 [db.seed]

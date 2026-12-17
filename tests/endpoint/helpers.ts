@@ -120,6 +120,16 @@ export function setup(): Promise<Env> {
       [removed.id, removed.name, removed.email],
     );
 
+    // PostgREST reloads its schema cache on its own after the script runs, but not instantly.
+    // Ask it to reload, then wait until Insights answers with the Conversation part.
+    await dbQuery("notify pgrst, 'reload schema'");
+    for (let i = 0; ; i++) {
+      const r = await post("history", { days: 1, tz: "UTC" }, keys.admin);
+      if (r.status === 200 && r.json?.conversations) break;
+      if (i >= 40) throw new Error(`The served function never returned the Conversation part of Insights (last status ${r.status}). Is supabase functions serve running?`);
+      await new Promise((res) => setTimeout(res, 250));
+    }
+
     return { keys, run: RUN, shared, personal, codex, removed, unmatchedEmail: `nobody-${RUN}@example.test` };
   })();
   return envPromise;

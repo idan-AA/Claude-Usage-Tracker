@@ -478,21 +478,25 @@ priv as (
 lim as (
   select least(greatest(coalesce((p_opts->>'top')::int, 25), 1), 100) as n
 ),
-r as (
-  select c.*, pick.id as aid, pick.name as aname, coalesce(priv.pers, false) as pers
+rr as (
+  -- The range filter sits on the base table so claude_usage_conversations_day_idx is used.
+  select c.*, pick.id as aid, pick.name as aname, coalesce(priv.pers, false) as pers,
+         c.input_tokens + c.cache_write_tokens + c.cache_read_tokens + c.output_tokens as tk
     from public.claude_usage_conversations c
     left join pick on pick.em = lower(c.account_email)
     left join priv on priv.em = lower(c.account_email)
-   where p_personal or (pick.id is not null and not coalesce(priv.pers, false))
-),
-rr as (
-  select *, input_tokens + cache_write_tokens + cache_read_tokens + output_tokens as tk
-    from r
-   where day >= (p_since at time zone 'UTC')::date - 1 and day <= (p_until at time zone 'UTC')::date
-     and last_at >= p_since and first_at < p_until
+   where c.day >= (p_since at time zone 'UTC')::date - 1 and c.day <= (p_until at time zone 'UTC')::date
+     and c.last_at >= p_since and c.first_at < p_until
+     and (p_personal or (pick.id is not null and not coalesce(priv.pers, false)))
 ),
 mt as (
   select conversation_id, aid, model, sum(tk) as mtot from rr group by conversation_id, aid, model
+),
+mm as (
+  -- One grouped pass for every Conversation's model list (most tokens first).
+  select conversation_id, coalesce(aid, '00000000-0000-0000-0000-000000000000'::uuid) as ak,
+         jsonb_agg(model order by mtot desc, model) as ms
+    from mt group by conversation_id, aid
 ),
 conv as (
   select conversation_id as c, aid as a,
@@ -513,10 +517,11 @@ cm as (
   select conv.*,
          coalesce(nullif(m.display_name, ''), conv.mach) as mc,
          round(extract(epoch from conv.en - conv.st) / 60)::int as mins,
-         (select coalesce(jsonb_agg(mt.model order by mt.mtot desc, mt.model), '[]'::jsonb)
-            from mt where mt.conversation_id = conv.c and mt.aid is not distinct from conv.a) as ms
+         coalesce(mm.ms, '[]'::jsonb) as ms
     from conv
     left join public.claude_usage_machines m on m.name = conv.mach
+    left join mm on mm.conversation_id = conv.c
+                and mm.ak = coalesce(conv.a, '00000000-0000-0000-0000-000000000000'::uuid)
 ),
 ranked as (
   select cm.*, row_number() over (partition by a order by tot desc, st, c) as rn from cm
@@ -524,7 +529,12 @@ ranked as (
 select jsonb_build_object(
   'v', 1,
   'since', p_since, 'until', p_until, 'tz', p_tz,
-  'any', exists (select 1 from r),
+  -- any: stops at the first visible row of the whole table, no range filter.
+  'any', exists (select 1
+                   from public.claude_usage_conversations c
+                   left join pick on pick.em = lower(c.account_email)
+                   left join priv on priv.em = lower(c.account_email)
+                  where p_personal or (pick.id is not null and not coalesce(priv.pers, false))),
   'counts', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n)), '[]'::jsonb)
                from (select a, count(*) as n from conv group by a) q),
   'top', (select coalesce(jsonb_agg(jsonb_build_object(

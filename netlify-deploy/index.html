@@ -1450,8 +1450,8 @@ function heatHtml(c) {
 function fmtTok(n) {
   n = Number(n) || 0;
   if (n < 1e3) return String(n);
-  if (n < 1e6) return r1(n / 1e3) + "K";
-  if (n < 1e9) return r1(n / 1e6) + "M";
+  if (n < 999950) return r1(n / 1e3) + "K";
+  if (n < 999950000) return r1(n / 1e6) + "M";
   return r1(n / 1e9) + "B";
 }
 function shortModel(m) { return String(m == null ? "" : m).replace(/^claude-/, "").replace(/-\d{8}$/, ""); }
