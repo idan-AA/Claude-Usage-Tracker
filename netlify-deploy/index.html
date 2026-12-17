@@ -176,6 +176,7 @@ dialog::backdrop { background: rgba(20,15,10,.5); }
 .tile .k { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .tile .dlt { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .recs { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.ins-sec.find-hl { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tbl-wrap { overflow-x: auto; }
 table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -1549,7 +1550,7 @@ function computeIns(d) {
 /* fixed order, never cycled: slot 5 holds everything past the fourth surface */
 function surfColor(i) { return "var(--viz-" + (Math.min(i, 4) + 1) + ")"; }
 
-function recsHtml(c) {
+function recsHtml(c, C) {
   const out = [];
   if (c.byProv.length > 1 && c.W > 0) {
     out.push("Of the weekly capacity you have, you used " + c.byProv.map((b) => "<b>" + Math.round(b.W / b.capacity * 100) + "%</b> on " + b.label + " accounts (about " + r1(b.W / 100 / b.wks) + " accounts' worth a week out of " + r1(b.capacity / 100 / b.wks) + ")").join(" and ") + ". Claude and Codex limits are not comparable, so they are not added together.");
@@ -1558,7 +1559,7 @@ function recsHtml(c) {
     out.push("You used <b>" + Math.round(c.W / c.capacity * 100) + "%</b> of the weekly capacity you have: about " + r1(c.W / 100 / wks) + " accounts' worth a week out of " + r1(c.capacity / 100 / wks) + ".");
   }
   const more = c.rows.filter((r) => r.sugg === "more"), less = c.rows.filter((r) => r.sugg === "less" && !r.a.removed);
-  more.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> needs more room. " + esc(r.why) + " Consider a bigger plan, a second seat, or moving some work to an account with room."));
+  more.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> needs more room. " + esc(r.why) + " Consider a bigger plan, a second seat, or moving some work to an account with room." + convMoreHtml(convTopProjects(C, r.a.id))));
   less.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> is underused. " + esc(r.why) + (r.a.cost != null ? " It costs " + esc(money(r.a.cost)) + "/month; a smaller plan or sharing it could save most of that." : " Consider a smaller plan or giving it to someone who hits limits.")));
   const soon = c.rows.filter((r) => !r.a.removed).map((r) => ({ r, f: forecastFor(state.accounts.find((x) => x.id === r.a.id)) }))
     .filter((x) => x.f.state === "eta").sort((x, y) => x.f.eta - y.f.eta);
@@ -1568,6 +1569,7 @@ function recsHtml(c) {
     const list = soon.length > 5 ? named.join(", ") + " and " + (soon.length - 5) + " more" : named.slice(0, -1).join(", ") + " and " + named[named.length - 1];
     out.push("At the current pace, " + list + " will hit their weekly limits before they reset. Move work to accounts with room before then.");
   }
+  convFindingsHtml(convFindings(C, (a) => !!a && inFilter(c.accs.get(a) || { id: a, team: "" })), C, c.accs).forEach((x) => out.push(x));
   const rb = c.rebalance;
   if (rb) out.push("Rebalance: in the week of " + esc(fmtDay(rb.weekStart)) + ", <b>" + esc(rb.from.name) + "</b> was blocked for " + esc(dur(rb.min)) + " while <b>" + esc(rb.to.name) + "</b> used only " + esc(fmtPct(rb.peak)) + " of its weekly limit. Moving work there would have kept both going.");
   if (c.unused != null && c.unused > 1) out.push("About <b>" + esc(money(c.unused)) + "</b> of subscription spend in this period went to capacity nobody used.");
@@ -1885,6 +1887,87 @@ function convAgentHtml(C, keep, accs) {
   }).join("") + "</tbody></table></div>" : "";
   return detSec("conv-ag", "Main agent and sub-agents", sub, bar(T.main[m], T.sub[m], true) + legend + table + per);
 }
+/* Findings about Conversations for "What the data says" (ticket #9). Pure: report data in, plain data out.
+   Shares are whole percents of Weighted tokens, rounded before they are compared with their minimum. */
+const FIND = { MIN_CONVS: 5, PROJECT_PCT: 25, PROJECT_MIN: 2, PRICEY_PCT: 50, PRICEY_FAMS: ["fable", "opus"], SUB_PCT: 25, BIG_MIN: 3, COVERED_PCT: 50, FULL: 0.95, MORE_NAMES: 3, MORE_PCT: 10 };
+/* the page's own "Partial picture" rule */
+function convPartial(x) { return !!x && Number(x.w) > 0 && Number(x.wc) < FIND.FULL * Number(x.w); }
+/* keep(a) says whether an Account id is in view; rows with no Account never count */
+function convFindings(C, keep) {
+  const none = { state: "none", findings: [], left_out: [] };
+  if (!C || typeof C !== "object" || !C.any || !(C.v >= 3)) return none;
+  const cov = convCov(C), wtBy = new Map();
+  (C.models || []).forEach((x) => { if (x && x.a && keep(x.a)) wtBy.set(x.a, (wtBy.get(x.a) || 0) + (Number(x.wt) || 0)); });
+  const ok = new Set(), part = [];
+  let all = 0, total = 0;
+  wtBy.forEach((wt, a) => { all += wt; if (convPartial(cov.get(a))) { if (wt > 0) part.push([a, wt]); } else { ok.add(a); total += wt; } });
+  if (!(all > 0)) return none;
+  const left = part.sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map((x) => x[0]);
+  const inOk = (a) => !!a && ok.has(a);
+  const convs = (f) => sum((C.counts || []).filter((x) => x && x.a && f(x.a)), (x) => x.n);
+  if (convs((a) => wtBy.has(a)) < FIND.MIN_CONVS) return { state: "too_little", findings: [], left_out: [] };
+  if (Math.round(total / all * 100) < FIND.COVERED_PCT) return { state: "partial", findings: [], left_out: left };
+  const of = convs(inOk);
+  if (of < FIND.MIN_CONVS) return { state: "too_little", findings: [], left_out: [] };
+  const out = [];
+  const prs = convAgg((C.projects || []).filter((x) => x && inOk(x.a)), (x) => x.pr, (x) => x.pr, "wt").filter((x) => x.wt > 0);
+  if (prs.length >= FIND.PROJECT_MIN) {
+    const pct = Math.round(prs[0].wt / total * 100);
+    if (pct >= FIND.PROJECT_PCT) out.push({ kind: "project", pr: prs[0].key, pct, projects: prs.length });
+  }
+  const fams = convAgg((C.models || []).filter((x) => x && inOk(x.a)), (x) => convFam(x.m), (x) => convFam(x.m), "wt");
+  const parts = FIND.PRICEY_FAMS.map((k) => ({ fam: k, wt: (fams.find((y) => y.key === k) || { wt: 0 }).wt })).filter((p) => p.wt > 0);
+  if (parts.length) {
+    const pct = Math.round(sum(parts, (p) => p.wt) / total * 100);
+    if (pct >= FIND.PRICEY_PCT) out.push({ kind: "model", pct, parts: parts.map((p) => ({ fam: p.fam, pct: Math.round(p.wt / total * 100) })) });
+  }
+  if (C.v >= 4) {
+    const T = convAgentTotals(C, inOk), whole = T ? T.main.wt + T.sub.wt : 0;
+    if (whole > 0) { const pct = Math.round(T.sub.wt / whole * 100); if (pct >= FIND.SUB_PCT) out.push({ kind: "sub", pct }); }
+  }
+  const big = sum((C.bigc || []).filter((x) => x && inOk(x.a)), (x) => x.n);
+  if (big >= FIND.BIG_MIN) out.push({ kind: "big", n: big, of, mark: Number(C.big_ctx) || 150000 });
+  return { state: "ok", findings: out, left_out: left };
+}
+/* an Account's largest Projects for its "needs more" line: [] unless it has reports and full coverage */
+function convTopProjects(C, id) {
+  if (!C || typeof C !== "object" || !C.any || !(C.v >= 3) || !id) return [];
+  const c = convCov(C).get(id);
+  if (!c || convPartial(c)) return [];
+  const total = sum((C.models || []).filter((x) => x && x.a === id), (x) => x.wt);
+  if (!(total > 0)) return [];
+  return convAgg((C.projects || []).filter((x) => x && x.a === id), (x) => x.pr, (x) => x.pr, "wt")
+    .map((x) => ({ pr: x.key, pct: Math.round(x.wt / total * 100) })).filter((x) => x.pr && x.pct >= FIND.MORE_PCT).slice(0, FIND.MORE_NAMES);
+}
+/* "a", "a and b", "a, b and c", "a, b, c and 2 more" */
+function convAnd(list, max) {
+  if (list.length > max) return list.slice(0, max).join(", ") + " and " + (list.length - max) + " more";
+  return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : (list[0] || "");
+}
+/* rendering: one HTML string per line of "What the data says" */
+function convFindingsHtml(R, C, accs) {
+  if (R.state === "partial") return ["Findings about Conversations are left out: the Accounts with most of the reported usage have reports for only part of their usage. See Coverage of the reports."];
+  const hidden = !!C && C.hidden_names === true, out = [];
+  const go = (sec, txt) => '<button type="button" class="acct-link" data-find-go="' + sec + '">' + txt + "</button>";
+  R.findings.forEach((f) => {
+    if (f.kind === "project") out.push((hidden ? "<b>" + esc(f.pr) + "</b>" : "Project <b>" + esc(f.pr) + "</b>") + " used <b>" + f.pct + "%</b> of the reported usage, the most of " + f.projects + " Projects (an estimate from Weighted tokens). " + convBtn("pr", f.pr, "See its Conversations"));
+    if (f.kind === "model") out.push("<b>" + f.pct + "%</b> of the reported usage ran on the most expensive models (" + f.parts.map((p) => (CONV_FAM.find((x) => x.k === p.fam) || { label: p.fam }).label + " " + p.pct + "%").join(", ") + "), an estimate from Weighted tokens. Routine work such as searching, reading files and small edits often does as well on Sonnet or Haiku, which use far less of the Limits. " + convBtn("fam", f.parts.map((p) => p.fam).join("+"), "See those Conversations"));
+    if (f.kind === "sub") out.push("Sub-agents did <b>" + f.pct + "%</b> of the reported usage (an estimate from Weighted tokens). Each sub-agent builds its own context, so many sub-agents running side by side fill the Limits faster. " + go("conv-ag", "See the split"));
+    if (f.kind === "big") out.push("<b>" + f.n + "</b> of " + f.of + " Conversations reached a context of " + esc(fmtTok(f.mark)) + " tokens or more. Every request resends the whole context, so a long Conversation with a large context uses a lot on each turn. " + go("conv-big", "See them"));
+  });
+  if (out.length && R.left_out.length) {
+    const one = R.left_out.length === 1;
+    out.push("These findings leave out " + convAnd(R.left_out.map((a) => "<b>" + esc((accs.get(a) || {}).name || "Unnamed") + "</b>"), 3) + ": " + (one ? "its" : "their") + " Conversation reports cover only part of " + (one ? "its" : "their") + " usage. See Coverage of the reports.");
+  }
+  return out;
+}
+/* the text added after an Account's "needs more" advice; "" when there is nothing to name */
+function convMoreHtml(list) {
+  if (!list.length) return "";
+  return " Or cut where its usage goes: " + convAnd(list.map((x) => convBtn("pr", x.pr, x.pr) + " (" + x.pct + "%)"), FIND.MORE_NAMES) + (list.length === 1 ? " is its largest Project" : " are its largest Projects") + " in this range (share of its reported usage, an estimate).";
+}
+/* the plain-text twin of convMoreHtml, for the Suggestion hover */
+function convMoreText(list) { return list.length ? " Largest Projects in this range: " + list.map((x) => x.pr + " " + x.pct + "%").join(", ") + " (share of its reported usage, an estimate)." : ""; }
 /* the plain empty state: nothing reported ever (never) or nothing in the range in view */
 function convEmptyHtml(never) {
   const text = never
@@ -2023,7 +2106,7 @@ function accountsHtml(c) {
       (c.has5h ? '<td class="r">' + r.sessions + (r.avgSess != null ? ' <span class="gone">avg ' + esc(fmtPct(r.avgSess)) + "</span>" : "") + '</td><td class="r">' + (r.toLimit == null ? "–" : esc(dur(r.toLimit))) + "</td>" : "") +
       (showCost ? '<td class="r">' + esc(a.cost == null ? "–" : money(a.cost)) + "</td>" : "") +
       '<td class="r">' + esc(tr) + "</td>" +
-      '<td><span class="sugg ' + r.sugg + '" title="' + esc(r.why) + '">' + icon[r.sugg] + label[r.sugg] + "</span></td></tr>";
+      '<td><span class="sugg ' + r.sugg + '" title="' + esc(r.why + (r.sugg === "more" ? convMoreText(convTopProjects(INS.data && INS.data.conversations, r.a.id)) : "")) + '">' + icon[r.sugg] + label[r.sugg] + "</span></td></tr>";
   }).join("");
   const cols = 9 + (c.hasW ? 1 : 0) + (model ? 1 : 0) + (c.has5h ? 2 : 0) + (showCost ? 1 : 0);
   const th = c.th;
@@ -2127,7 +2210,7 @@ function renderIns() {
     ? '<div class="ins-sec"><p class="note" style="margin:0">' + (!(d.version >= 4) ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage" : "The database report is older than this page: run supabase/migrations/202612030001_schema.sql again") +
       " to get correct product figures, the Fable share and limits hit this week.</p></div>" : "";
   const whStale = isAdmin() && !c.hasW ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again to count blocked hours inside working hours. Until then, blocked hours and Needs more use all hours.</p></div>' : "";
-  $("insBody").innerHTML = stale + whStale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c) + "</div>" + tilesHtml(c) + accountsHtml(c) + convHtml(d) +
+  $("insBody").innerHTML = stale + whStale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c, d.conversations) + "</div>" + tilesHtml(c) + accountsHtml(c) + convHtml(d) +
     '<h3 class="det-head">More detail</h3>' +
     detSec("figures", "More figures", "", moreTilesHtml(c)) + dailyHtml(c) + heatHtml(c) + modelsHtml(c) + productsHtml(c) + otherLimitsHtml(c) + weeksHtml(c) + eventsHtml(c) +
     '<p class="note">Checked every 5 minutes. Usage counts when a limit\'s % goes up between checks, so weekly figures are exact' + (c.has5h ? " and 5-hour ones close" : "") + ". Times are in " + esc(d.tz) + ".</p>";
@@ -2179,10 +2262,10 @@ $("insBody").addEventListener("click", (ev) => {
   let label = value, models = null;
   if (kind === "mc") label = b.textContent;
   if (kind === "fam") {
-    const f = CONV_FAM.find((x) => x.k === value);
-    label = f ? f.label : value;
+    const fams = String(value).split("+");
+    label = fams.map((k) => { const f = CONV_FAM.find((x) => x.k === k); return f ? f.label : k; }).join(" and ");
     const C = INS.data.conversations || {};
-    models = convAgg((C.models || []).filter((x) => convFam(x.m) === value), (x) => x.m, (x) => x.m).slice(0, 50).map((x) => x.key);
+    models = convAgg((C.models || []).filter((x) => fams.indexOf(convFam(x.m)) >= 0), (x) => x.m, (x) => x.m).slice(0, 50).map((x) => x.key);
   }
   convFilter(kind, value, label, models);
 });
@@ -2211,6 +2294,18 @@ $("insBody").addEventListener("click", (ev) => {
   renderIns();
   const again = document.querySelector('[data-conv-sort="' + INS.convSort + '"]');
   if (again && again.focus) again.focus();
+});
+/* a finding's link to a section that has no filter: scroll to it and outline it briefly */
+$("insBody").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-find-go]");
+  if (!b) return;
+  const el = document.querySelector('.ins-sec[data-sec="' + (b.dataset.findGo === "conv-ag" ? "conv-ag" : "conv-big") + '"]');
+  if (!el) return;
+  if (el.scrollIntoView) el.scrollIntoView({ block: "start" });
+  el.setAttribute("tabindex", "-1");
+  el.focus({ preventScroll: true });
+  el.classList.add("find-hl");
+  setTimeout(() => el.classList.remove("find-hl"), 2000);
 });
 
 /* tooltip for anything with data-tip */
