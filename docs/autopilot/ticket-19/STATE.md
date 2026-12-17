@@ -1,8 +1,8 @@
 # Autopilot state: ticket #19
-Cycle: 1   Phase: PR
+Cycle: 1   Phase: STOPPED (PR open; NEXT not run per manager brief)
 Branch: autopilot/ticket-19-insights-measures   Base: main (2c1980a)
 Worktree: C:/Users/Idan Malka/Desktop/Netlify/.claude/worktrees/ticket-19
-PRs: none yet
+PRs: https://github.com/idan-AA/Claude-Usage-Tracker/pull/27 (open)
 Review rounds this cycle: 1 (opus-reviewer PASS; code-review standards + spec: nits only)
 
 ## Wave ledger (current cycle)
