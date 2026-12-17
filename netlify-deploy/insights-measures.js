@@ -1,6 +1,6 @@
-/* Insights measures: the figures behind Insights, moved out of index.html unchanged.
+/* Insights measures: the figures behind Insights, moved out of index.html unchanged except that what they read from the page is now passed in.
    Loads as a plain script in the page (globalThis.InsightsMeasures) and under Node (module.exports).
-   Reads nothing from the page: the Team or Account filter, the suggestion limits and the current time are arguments.
+   Reads nothing from the page: the Team or Account filter, the levels each Suggestion is judged against, and the current time (at) are arguments.
    Tests: tests/insights (see README). */
 (function () {
 const SURF_ORDER = ["claude_code", "chat", "cowork"];
