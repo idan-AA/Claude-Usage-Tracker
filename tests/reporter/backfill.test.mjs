@@ -242,7 +242,7 @@ test("B15 a batch the endpoint never answers is halved until it goes through", a
       ? { hang: true }
       : { status: 200, json: { inserted: body.conversations.length, updated: 0, unchanged: 0 } },
   });
-  e.env.CLAUDE_USAGE_REPORTER_BACKFILL_TIMEOUT_MS = "1200";
+  e.env.CLAUDE_USAGE_REPORTER_TEST_BACKFILL_TIMEOUT_MS = "1200";
   for (let i = 0; i < 5; i++) {
     const id = "b15-" + i;
     putTranscript(e, { id, text: smallTranscript(e, id), ageMs: 10 * DAY });

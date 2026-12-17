@@ -50,14 +50,14 @@ const LOCK_WAIT_MS = 5000;
 const BACKFILL_POST_TIMEOUT_MS = 20000;
 const MAX_TRANSCRIPT_BYTES = 268435456; // 256 MiB: a larger transcript is never read
 
-// Test-only overrides: a positive whole number in the environment replaces the default.
+// For tests only: a positive whole number in the environment replaces the default.
 function envLimit(name, fallback) {
   const raw = process.env[name];
   if (typeof raw !== "string" || !/^[1-9]\d{0,15}$/.test(raw)) return fallback;
   return Number(raw);
 }
-const maxTranscriptBytes = () => envLimit("CLAUDE_USAGE_REPORTER_MAX_TRANSCRIPT_BYTES", MAX_TRANSCRIPT_BYTES);
-const backfillPostTimeoutMs = () => envLimit("CLAUDE_USAGE_REPORTER_BACKFILL_TIMEOUT_MS", BACKFILL_POST_TIMEOUT_MS);
+const maxTranscriptBytes = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_TRANSCRIPT_BYTES", MAX_TRANSCRIPT_BYTES);
+const backfillPostTimeoutMs = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_BACKFILL_TIMEOUT_MS", BACKFILL_POST_TIMEOUT_MS);
 
 const USAGE = `Claude usage Reporter
 
@@ -312,7 +312,12 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
   const withoutEmail = kept.filter((r) => !r.email);
   const cutoff = withoutEmail.filter((r) => r.cutoff).length;
   const noEmail = withoutEmail.length - cutoff;
-  if (withoutEmail.length === kept.length) { notes.push(NO_EMAIL); return { conversation: null, notes, cutoff }; }
+  if (withoutEmail.length === kept.length) {
+    // Nothing can be sent. Signing in only helps when some request is not cut off by the install time.
+    if (noEmail > 0) notes.push(NO_EMAIL);
+    else notes.push(`${cutoff} requests skipped (no Account recorded and made before the Reporter was installed)`);
+    return { conversation: null, notes, cutoff };
+  }
   if (cutoff) notes.push(`${cutoff} requests skipped (no Account recorded and made before the Reporter was installed)`);
   if (noEmail) notes.push(`${noEmail} requests skipped (their Account's email is not known on this Machine)`);
   if (withoutEmail.length) {
@@ -465,16 +470,24 @@ function inFolder(dir, folder) {
 }
 
 // One shared context per run: the current Conversation, a sweep and a backfill all build through it.
-// accountsStamp: the modification time of the account settings file in use (0 when there is none); a Conversation with no
-// known Account email is looked at again when it changes.
-function accountsStamp() {
-  for (const f of accountSettingsCandidates()) {
-    try { return Math.trunc(fs.statSync(f).mtimeMs); } catch { /* try the next one */ }
-  }
-  return 0;
+// accountsStamp: a number made from what decides emails (the signed-in Account and the known Accounts), 0 when there are no
+// account settings; a Conversation with no known Account email is looked at again only when it changes. Rewriting the file
+// without changing those values changes nothing, and no email is kept in readable form.
+function accountsStamp(accounts) {
+  if (!isObj(accounts)) return 0;
+  const o = isObj(accounts.oauthAccount) ? accounts.oauthAccount : {};
+  const pairs = [];
+  const ka = accounts.knownAccounts;
+  const add = (uuid, entry) => { if (isObj(entry) && typeof entry.emailAddress === "string") pairs.push([typeof uuid === "string" ? uuid : null, entry.emailAddress]); };
+  if (Array.isArray(ka)) { for (const x of ka) if (isObj(x)) add(x.accountUuid, x); }
+  else if (isObj(ka)) { for (const k of Object.keys(ka)) add(k, ka[k]); }
+  const keyed = pairs.map((p) => JSON.stringify(p)).sort();
+  const text = `[${JSON.stringify(typeof o.accountUuid === "string" ? o.accountUuid : null)},${JSON.stringify(typeof o.emailAddress === "string" ? o.emailAddress : null)},[${keyed.join(",")}]]`;
+  return parseInt(crypto.createHash("sha1").update(text).digest("hex").slice(0, 12), 16);
 }
 function makeContext(config) {
-  return { config, accounts: loadAccountSettings(), accountsStamp: accountsStamp(), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: loadOptOut() };
+  const accounts = loadAccountSettings();
+  return { config, accounts, accountsStamp: accountsStamp(accounts), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: loadOptOut() };
 }
 
 // Reads every file of one Conversation and builds it. Throws only when the FIRST file cannot be read.
@@ -992,7 +1005,7 @@ async function sweepDryRun() {
   const state = loadState();
   const sel = selectSweep({ ctx, state, config, d, curKey: null, curId: null });
   process.stdout.write(JSON.stringify(buildBody(sel.batch.items.map((i) => i.conversation)), null, 2) + "\n");
-  process.stderr.write(`${sel.batch.items.length} Conversations would be sent by the next run's catch-up; ${sel.left} more are left for later runs.\n`);
+  process.stderr.write(`${sel.batch.items.length} Conversations would be sent by the next run's catch-up; ${sel.left} more are left for later runs${sel.tooLarge > 0 ? `; ${sel.tooLarge} too large to read` : ""}.\n`);
   return 0;
 }
 
@@ -1232,7 +1245,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
       if (prep.notes.some((n) => n !== NO_EMAIL && !CUTOFF_NOTE.test(n))) withNotes++;
       if (prep.cutoff > 0) beforeInstall++;
       if (!prep.conversation) {
-        if (prep.optedOut) leftOut++; else nothing++;
+        if (prep.optedOut) leftOut++; else if (!(prep.cutoff > 0 && !prep.notes.includes(NO_EMAIL))) nothing++;
         if (!dryRun) setStateValue(state, e.folder, e.id, sig + doneFlag(prep, ctx));
         touchLock();
         continue;

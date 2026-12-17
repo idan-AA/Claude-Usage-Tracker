@@ -416,7 +416,7 @@ test("S20 a slow answer to a big sweep post never holds back the current Convers
 
 test("S21 a transcript over the size limit is not read: marked, counted in the log, never posted", async (t) => {
   const { server, e } = await sweepEnv(t);
-  e.env.CLAUDE_USAGE_REPORTER_MAX_TRANSCRIPT_BYTES = "3000";
+  e.env.CLAUDE_USAGE_REPORTER_TEST_MAX_TRANSCRIPT_BYTES = "3000";
   const a = put(e, "conv-a", { folder: F1, ageMs: 10 * MIN });
   put(e, "conv-small", { folder: F2, ageMs: 9 * MIN });
   const big = put(e, "conv-big", { folder: F2, ageMs: 8 * MIN, n: 8 });

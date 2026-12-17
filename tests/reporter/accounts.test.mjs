@@ -46,7 +46,8 @@ test("A3 an install time that does not parse keeps the old behaviour", async (t)
 test("A4 an install time after every request sends nothing", async (t) => {
   const { server, log } = await posted(t, { installedAt: "2026-03-14T11:00:00.000Z" });
   assert.equal(server.requests.length, 0);
-  assert.match(log, /no Account email found/);
+  assert.match(log, /3 requests skipped \(no Account recorded and made before the Reporter was installed\)/);
+  assert.doesNotMatch(log, /no Account email found/);
 });
 
 test("A5 recorded Accounts are never touched by the install time", async (t) => {
@@ -95,4 +96,55 @@ test("A7 no account file: nothing is sent and both Conversations are marked :e0;
   // Settled: another run sends nothing more.
   await runHookFor(e, { transcript: cur, cwd });
   assert.equal(server.requests.length, 2);
+});
+
+test("A10 the :e retry follows the content of the account settings, not the file time", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const cwd = path.join(e.root, "work", "p1");
+  const text = makeTranscript({ sessionId: "conv-cur", cwd, owner: "acc-9", requests: [{ id: "r1", at: "2026-03-10T09:00:00.000Z" }] });
+  const cur = putTranscript(e, { id: "conv-cur", text, ageMs: 700000 });
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  const before = readState(e).files["C--work-sample-project"]["conv-cur"];
+  assert.match(before, /^\d+:\d+:e\d+$/);
+  const logBefore = readLog(e.env);
+  assert.match(logBefore, /no Account email found/);
+  // The same content written again with another layout and a newer time: nothing is read or logged again.
+  const accountPath = path.join(e.claudeDir, ".claude.json");
+  const parsed = JSON.parse(fs.readFileSync(accountPath, "utf8"));
+  fs.writeFileSync(accountPath, JSON.stringify(parsed));
+  const later = new Date(Date.now() + 60000);
+  fs.utimesSync(accountPath, later, later);
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  assert.equal(readState(e).files["C--work-sample-project"]["conv-cur"], before);
+  assert.equal(readLog(e.env), logBefore);
+  // The Account becomes known: the next run sends it.
+  parsed.knownAccounts["acc-9"] = { emailAddress: "ninth@example.test" };
+  fs.writeFileSync(accountPath, JSON.stringify(parsed));
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.deepEqual(postedIds(server), [["conv-cur"]]);
+  assert.equal(server.requests[0].body.conversations[0].email, "ninth@example.test");
+  assert.doesNotMatch(readState(e).files["C--work-sample-project"]["conv-cur"], /:e/);
+});
+
+test("A11 requests cut off by the install time make a plainly done Conversation, not an :e one", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const cwd = path.join(e.root, "work", "p1");
+  const text = makeTranscript({ sessionId: "conv-cur", cwd, owner: null, requests: [{ id: "r1", at: "2026-03-10T09:00:00.000Z" }] });
+  const cur = putTranscript(e, { id: "conv-cur", text, ageMs: 700000 });
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  assert.match(readState(e).files["C--work-sample-project"]["conv-cur"], /^\d+:\d+$/);
+  const log = readLog(e.env);
+  assert.match(log, /1 requests skipped \(no Account recorded and made before the Reporter was installed\)/);
+  assert.doesNotMatch(log, /no Account email found/);
+  // Signing in or changing the account settings never makes it sendable: nothing is read or logged again.
+  const accountPath = path.join(e.claudeDir, ".claude.json");
+  const parsed = JSON.parse(fs.readFileSync(accountPath, "utf8"));
+  parsed.knownAccounts["acc-9"] = { emailAddress: "ninth@example.test" };
+  fs.writeFileSync(accountPath, JSON.stringify(parsed));
+  await runHookFor(e, { transcript: cur, cwd });
+  assert.equal(server.requests.length, 0);
+  assert.equal(readLog(e.env), log);
 });
