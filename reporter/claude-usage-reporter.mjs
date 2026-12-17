@@ -20,6 +20,9 @@
 //   node claude-usage-reporter.mjs install --endpoint <url> --key <key> [--machine <name>] [--node <path>] [--no-check]
 //   node claude-usage-reporter.mjs backfill --since <YYYY-MM-DD> [--dry-run]
 //                                                        send every Conversation changed on or after that date, in batches
+//   node claude-usage-reporter.mjs opt-out add <folder> | remove <folder> | list
+//                                                        leave a folder (and everything below it) out: nothing about its
+//                                                        Conversations is ever sent
 //   node claude-usage-reporter.mjs --help
 //
 // Needs Node 18 or later. No dependencies. A hook run never writes to stdout, never fails and always exits 0.
@@ -56,6 +59,10 @@ Usage:
                                                         Send every Conversation whose transcript changed on or after that date
                                                         (a date from 2025-01-01 to today), in batches, with progress. With
                                                         --dry-run print each batch as one line of JSON and send nothing.
+  node claude-usage-reporter.mjs opt-out add <folder>   Never report Conversations that ran in this folder or below it.
+  node claude-usage-reporter.mjs opt-out remove <folder>
+                                                        Report them again from the next run.
+  node claude-usage-reporter.mjs opt-out list           Show the folders that are left out.
   node claude-usage-reporter.mjs --help                 Show this text.
 `;
 
@@ -70,6 +77,7 @@ function configPath() { return path.join(reporterDir(), "config.json"); }
 function projectsDir() { return path.join(claudeDir(), "projects"); }
 function statePath() { return path.join(reporterDir(), "state.json"); }
 function lockPath() { return path.join(reporterDir(), "state.lock"); }
+function optOutPath() { return path.join(reporterDir(), "opt-out.json"); }
 function accountSettingsCandidates() {
   const files = [];
   if (process.env.CLAUDE_CONFIG_DIR) files.push(path.join(claudeDir(), ".claude.json"));
@@ -225,33 +233,42 @@ function resolveEmails(requests, accountSettings, fallbackFromMs = null) {
 
 const cleanName = (s) => String(s).replace(/[\u0000-\u001f\u007f\/\\]/g, "");
 
-function repoNameFromGitFile(dir) {
+// A `.git` file (linked worktree): the repository's name and its main folder (null when it cannot be found).
+function gitFileInfo(dir) {
   try {
     const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(path.join(dir, ".git"), "utf8"));
-    if (!m) return path.basename(dir);
+    if (!m) return { name: path.basename(dir), main: null };
     const gitdir = path.resolve(dir, m[1].trim());
     let common;
-    try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, "commondir"), "utf8").trim()); } catch { return path.basename(dir); }
-    if (path.basename(common) === ".git") return path.basename(path.dirname(common));
-    return path.basename(common).replace(/\.git$/, "");
-  } catch { return path.basename(dir); }
+    try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, "commondir"), "utf8").trim()); } catch { return { name: path.basename(dir), main: null }; }
+    if (path.basename(common) === ".git") { const main = path.dirname(common); return { name: path.basename(main), main }; }
+    return { name: path.basename(common).replace(/\.git$/, ""), main: common };
+  } catch { return { name: path.basename(dir), main: null }; }
 }
 
-function projectName(cwd) {
+// { name, roots }: the Project name (rule of #3) and the folders that identify the repository (for the opt-out check).
+function projectInfo(cwd) {
   let name = null;
+  const roots = [];
   let dir = path.resolve(cwd);
   for (;;) {
     let st = null;
     try { st = fs.statSync(path.join(dir, ".git"), { throwIfNoEntry: false }); } catch { st = null; }
-    if (st && st.isDirectory()) { name = path.basename(dir); break; }
-    if (st && st.isFile()) { name = repoNameFromGitFile(dir); break; }
+    if (st && st.isDirectory()) { name = path.basename(dir); roots.push(dir); break; }
+    if (st && st.isFile()) {
+      const g = gitFileInfo(dir);
+      name = g.name; roots.push(dir);
+      if (g.main) roots.push(g.main);
+      break;
+    }
     const up = path.dirname(dir);
     if (up === dir) break;
     dir = up;
   }
-  if (name === null) name = path.basename(path.resolve(cwd));
-  return cutText(cleanName(name), 200) || "root";
+  if (name === null) { name = path.basename(path.resolve(cwd)); roots.push(path.resolve(cwd)); }
+  return { name: cutText(cleanName(name), 200) || "root", roots };
 }
+function projectName(cwd) { return projectInfo(cwd).name; }
 
 function machineName(config) {
   const raw = config && typeof config.machine === "string" && config.machine ? config.machine : os.hostname();
@@ -398,9 +415,40 @@ function installedAtMs(config) {
   return Number.isNaN(ms) ? null : ms;
 }
 
+// ---------------------------------------------------------------- opt-out (D3, D4, D5)
+
+// { ok: true, folders } (a missing file is an empty list) or { ok: false } when the file exists but cannot be used.
+function loadOptOut() {
+  let text;
+  try { text = fs.readFileSync(optOutPath(), "utf8"); } catch (err) {
+    return err && err.code === "ENOENT" ? { ok: true, folders: [] } : { ok: false };
+  }
+  try {
+    const v = JSON.parse(text.replace(/^\uFEFF/, ""));
+    if (!isObj(v) || !Array.isArray(v.folders) || !v.folders.every((f) => typeof f === "string" && f !== "")) return { ok: false };
+    return { ok: true, folders: v.folders };
+  } catch { return { ok: false }; }
+}
+
+function stripSeps(p) {
+  const r = path.resolve(p);
+  const root = path.parse(r).root;
+  let out = r;
+  while (out.length > root.length && out.endsWith(path.sep)) out = out.slice(0, -1);
+  return out;
+}
+function normFolder(p) {
+  const r = stripSeps(p);
+  return process.platform === "win32" ? r.toLowerCase() : r;
+}
+function inFolder(dir, folder) {
+  const d = normFolder(dir), f = normFolder(folder);
+  return d === f || d.startsWith(f.endsWith(path.sep) ? f : f + path.sep);
+}
+
 // One shared context per run: the current Conversation, a sweep and a backfill all build through it.
 function makeContext(config) {
-  return { config, accounts: loadAccountSettings(), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: { ok: true, folders: [] } };
+  return { config, accounts: loadAccountSettings(), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: loadOptOut() };
 }
 
 // Reads every file of one Conversation and builds it. Throws only when the FIRST file cannot be read.
@@ -417,13 +465,29 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
     if (!firstCwd && tr.firstCwd) firstCwd = tr.firstCwd;
     if (!version && tr.version) version = tr.version;
   }
+  // Opt-out first, before any Project name is computed: every cwd seen, the hook's cwd, and each one's repository folders.
+  const folders = ctx.optOut && ctx.optOut.ok ? ctx.optOut.folders : [];
+  const infoOf = (c) => {
+    let info = ctx.projectCache.get(c);
+    if (info === undefined) { info = projectInfo(c); ctx.projectCache.set(c, info); }
+    return info;
+  };
+  if (folders.length) {
+    const cands = new Set(cwds);
+    if (typeof hookCwd === "string" && hookCwd) cands.add(hookCwd);
+    const norm = folders.map(normFolder);
+    for (const c of [...cands]) for (const root of infoOf(c).roots) cands.add(root);
+    for (const c of cands) {
+      const nc = normFolder(c);
+      for (const f of norm) {
+        if (nc === f || nc.startsWith(f.endsWith(path.sep) ? f : f + path.sep)) return { id, conversation: null, notes: [], copied: 0, optedOut: true };
+      }
+    }
+  }
   resolveEmails(requests, ctx.accounts, ctx.fallbackFromMs);
   const cwd = firstCwd || (typeof hookCwd === "string" ? hookCwd : "");
   let project = "unknown";
-  if (cwd) {
-    project = ctx.projectCache.get(cwd);
-    if (project === undefined) { project = projectName(cwd); ctx.projectCache.set(cwd, project); }
-  }
+  if (cwd) project = infoOf(cwd).name;
   const built = buildConversation({ id, project, machine: machineName(ctx.config), version, requests, erroredToolUseIds: errored, now: ctx.now });
   return { id, conversation: built.conversation, notes: built.notes, copied, optedOut: false };
 }
@@ -658,6 +722,7 @@ async function hookRun() {
 
 async function hookWork(input, config) {
   const ctx = makeContext(config);
+  if (!ctx.optOut.ok) { log("warn", "skipped: opt-out.json is not readable; nothing sent until it is fixed or deleted"); return; }
   const lock = acquireLock();
   heldLock = lock;
   const state = loadState();
@@ -780,6 +845,7 @@ async function dryRun(values) {
     sessionId = input.session_id;
     hookCwd = input.cwd;
   }
+  if (!loadOptOut().ok) { process.stderr.write("opt-out.json is not readable; fix or delete it.\n"); return 1; }
   let prep;
   try {
     prep = prepare({ transcriptPath, sessionId, hookCwd, config });
@@ -788,6 +854,11 @@ async function dryRun(values) {
     return 1;
   }
   if (!prep.id) { process.stderr.write("No valid Conversation id (give --session-id).\n"); return 1; }
+  if (prep.optedOut) {
+    process.stderr.write("This Conversation ran in a folder that is left out; nothing would be sent.\n");
+    process.stdout.write(JSON.stringify({ action: "ingest", conversations: [] }, null, 2) + "\n");
+    return 0;
+  }
   if (prep.copied > 0) process.stderr.write(`${prep.copied} requests were copied from an earlier Conversation and are counted there.\n`);
   for (const n of prep.notes) process.stderr.write((n === NO_EMAIL ? "No Account email found (is Claude Code signed in?), nothing would be sent." : n) + "\n");
   const body = prep.conversation ? buildBody(prep.conversation) : { action: "ingest", conversations: [] };
@@ -933,6 +1004,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
   const say = dryRun ? err : out;
   logSilenced = true;
 
+  if (!loadOptOut().ok) { err("opt-out.json is not readable; fix or delete it."); return 1; }
   const config = loadConfig();
   if (!dryRun && !usableConfig(config)) { err(`No usable config at ${configPath()}. Run install first.`); return 1; }
   if (!dryRun) {
@@ -1033,6 +1105,71 @@ async function runBackfill({ since, sinceMs, dryRun }) {
   }
 }
 
+// ---------------------------------------------------------------- opt-out commands (D3, I-14)
+
+function writeOptOut(folders) {
+  fs.mkdirSync(reporterDir(), { recursive: true });
+  const tmp = path.join(reporterDir(), `opt-out.json.tmp-${process.pid}`);
+  fs.writeFileSync(tmp, JSON.stringify({ folders }, null, 2) + "\n", { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch { /* not supported on this system */ }
+  let last = null;
+  for (let i = 0; i < 3; i++) {
+    try { fs.renameSync(tmp, optOutPath()); return; } catch (e) { last = e; if (i < 2) sleepMs(50); }
+  }
+  try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ }
+  throw last;
+}
+
+// opt-out add <folder> | remove <folder> | list. Talks to the person, never to the log, needs no config. Returns the exit code.
+async function runOptOut(sub, folderArg) {
+  const say = (s) => process.stdout.write(s + "\n");
+  const fail = (s) => { process.stderr.write(s + "\n"); return 1; };
+  logSilenced = true;
+  const cur = loadOptOut();
+  if (!cur.ok) return fail("opt-out.json is not valid; fix or delete it.");
+  if (sub === "list") {
+    if (!cur.folders.length) say("No folders are left out.");
+    else for (const f of cur.folders) say(f);
+    return 0;
+  }
+  const stored = stripSeps(folderArg);
+  const wanted = normFolder(folderArg);
+  if (sub === "add") {
+    if (cur.folders.some((f) => inFolder(wanted, f))) { say(`Already left out: ${stored}`); return 0; }
+    writeOptOut([...cur.folders, stored]);
+    say(`Left out: ${stored}. Conversations in this folder and below are never reported from now on. Reports already sent stay in Insights.`);
+    if (!fs.existsSync(stored)) say("(This folder does not exist on this Machine; it is left out anyway.)");
+    return 0;
+  }
+  // remove
+  const removed = cur.folders.filter((f) => normFolder(f) === wanted);
+  if (!removed.length) return fail(`Not in the list: ${folderArg}`);
+  const until = Date.now() + BACKFILL_LOCK_WAIT_MS;
+  let lock = acquireLock();
+  while (!lock && Date.now() < until) { await sleepAsync(250); lock = acquireLock(); }
+  if (!lock) return fail("Another Reporter run is busy. Try again in a minute.");
+  heldLock = lock;
+  try {
+    writeOptOut(cur.folders.filter((f) => normFolder(f) !== wanted));
+    // The Conversations marked as left out must be looked at again.
+    let base = null;
+    if (fs.existsSync(statePath())) {
+      const state = loadState();
+      state.dirty = false;
+      for (const folder of Object.keys(state.files)) {
+        for (const id of Object.keys(state.files[folder])) if (state.files[folder][id].endsWith(":o")) { delete state.files[folder][id]; state.dirty = true; }
+      }
+      if (state.dirty) saveState(state);
+      base = baselineMs(state, loadConfig());
+    } else base = installedAtMs(loadConfig());
+    const when = base === null ? "the Reporter was installed" : new Date(base).toISOString().slice(0, 10);
+    say(`Removed: ${removed[0]}. Its Conversations are sent at the next run if they changed after ${when}.`);
+    return 0;
+  } finally {
+    releaseHeld();
+  }
+}
+
 // ---------------------------------------------------------------- command line (I-3)
 
 function usageError() {
@@ -1056,6 +1193,15 @@ async function main() {
   if (values.help) { process.stdout.write(USAGE); return; }
   const installFlags = ["endpoint", "key", "machine", "node", "no-check"].some((k) => k in values);
   const dryFlags = ["transcript", "session-id", "cwd"].some((k) => k in values);
+  if (positionals[0] === "opt-out") {
+    const sub = positionals[1];
+    const okForm = Object.keys(values).length === 0 && ((sub === "list" && positionals.length === 2) || ((sub === "add" || sub === "remove") && positionals.length === 3));
+    if (!okForm) return usageError();
+    let code = 1;
+    try { code = await runOptOut(sub, positionals[2]); } catch (err) { process.stderr.write(`Opt-out failed: ${(err && (err.code || err.name)) || "error"}. Check the files in the usage-reporter folder.\n`); }
+    process.exitCode = code;
+    return;
+  }
   if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== "install" && positionals[0] !== "backfill")) return usageError();
   if (positionals[0] === "backfill") {
     // Only --since (required) and --dry-run go with backfill.
