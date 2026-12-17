@@ -51,7 +51,7 @@ Claude reports Fable on its own because Fable has its own weekly limit (a share 
 
 Under **Costs & teams** an admin sets each subscription's monthly price, teams, and when the suggestions say **Underused** (default: under 30% of the weekly limit on average) and **Needs more** (default: blocked 2 hours or more a week; a weekly limit hit always counts). The thresholds apply for everyone.
 
-**Export CSV** downloads the account summary (including the columns not shown in the table: peak week, active hours, cost per week used), daily usage, usage by weekday and hour, every limit window, or every blocked stretch. Usage is measured in points: percentage points of a limit, so 100 weekly points is one account's whole weekly limit. For your own SQL, call `claude_usage_report(since, until, time_zone)` or use the views `claude_usage_windows` and `claude_usage_history_meters`. Removing an account keeps its history; its capacity counts only for the time it was tracked. View-only links can open Insights but never see costs or dollar figures. Terms are defined in `GLOSSARY.md`.
+**Export CSV** downloads the account summary (including the columns not shown in the table: peak week, active hours, cost per week used), daily usage, usage by weekday and hour, every limit window, or every blocked stretch. Usage is measured in points: percentage points of a limit, so 100 weekly points is one account's whole weekly limit. For your own SQL, call `claude_usage_report(since, until, time_zone)` or use the views `claude_usage_windows` and `claude_usage_history_meters`. Removing an account keeps its history; its capacity counts only for the time it was tracked. View-only links can open Insights but never see costs or dollar figures. The account list keeps the same promise: view-only links get no usage credits in dollars and no Extra usage credit amounts, and no role gets the provider's raw usage response. Terms are defined in `GLOSSARY.md`.
 
 ### Fixing history recorded before function version 4
 
@@ -111,6 +111,8 @@ A good answer is `{"ok":true,"conversations":1,"rows":1,"inserted":1,"updated":0
 ## Deploying
 
 Deploy in this order: the database script, then the function, then the page. The banner at the top of the page says which one is missing.
+
+Why the function goes before the page: a new page against an older function shows a banner asking you to redeploy the function, and no limits on the cards. An older page that still reads the provider's raw usage response, against the new function, shows "No usage data yet" on every card until the page is deployed too.
 
 1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor (then, once, the backfill above). It is the full schema: it creates the tables and history views, creates the Conversation tables and the Reporter key, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.

@@ -524,90 +524,22 @@ function agoText(iso) {
   return "Updated " + Math.floor(h / 24) + "d ago";
 }
 
-/* usage model */
-const LEGACY = {
-  seven_day_opus: ["Weekly · Opus", "opus"],
-  seven_day_sonnet: ["Weekly · Sonnet", "sonnet"],
-  seven_day_oauth_apps: ["Weekly · apps", "apps"],
-  seven_day_cowork: ["Weekly · Cowork", "cowork"]
-};
-const HANDLED_KINDS = ["five_hour", "weekly_all", "weekly_scoped"];
+/* Limits: drawn exactly as the function sends them */
 function humanize(k) {
   const s = String(k).replace(/_/g, " ").trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 function isNum(n) { return typeof n === "number" && isFinite(n); }
-function isMeter(v) { return v && typeof v === "object" && isNum(v.utilization); }
-function limitsMissing() { return state.accounts.some((a) => !Array.isArray(a.limits)); }
+const LIMITS_VERSION = 6; /* the function must be at least this version to send Limits (and no raw responses) */
+function limitsMissing() {
+  const sv = state.server;
+  return !!sv && (!(sv.version >= LIMITS_VERSION) || state.accounts.some((a) => !Array.isArray(a.limits)));
+}
 function hiddenSet() { return new Set(Array.isArray(state.prefs.hidden) ? state.prefs.hidden : []); }
 function sortMode() {
   const ok = (m) => ["custom", "room", "reset", "name"].indexOf(m) >= 0;
   if (state.role === "viewer") { const l = sortGet(); if (ok(l)) return l; }
   return ok(state.prefs.sort) ? state.prefs.sort : "custom";
-}
-function limitsOf(u) { return Array.isArray(u.limits) ? u.limits.filter((l) => l && typeof l === "object") : []; }
-function scopeLabel(l) {
-  const s = l.scope;
-  if (!s || typeof s !== "object") return "";
-  if (s.model && typeof s.model === "object" && s.model.display_name) return String(s.model.display_name);
-  if (s.surface && typeof s.surface === "object" && s.surface.display_name) return String(s.surface.display_name);
-  if (typeof s.surface === "string" && s.surface) return s.surface;
-  return "";
-}
-/* every meter this usage object can show, unfiltered. block = counts toward availability */
-function allMeters(usage) {
-  const out = [];
-  if (!usage || typeof usage !== "object") return out;
-  if (Array.isArray(usage.codex_windows)) {
-    return usage.codex_windows.filter(w => isNum(w.percent)).map(w => {
-      const duration = w.minutes === 10080 ? "Weekly" : w.minutes && w.minutes % 60 === 0 ? (w.minutes / 60) + "-hour" : w.minutes ? w.minutes + "-minute" : humanize(w.slot);
-      return { key: w.key, label: w.bucket + " / " + duration, block: true,
-        v: { utilization: w.percent, resets_at: w.resets_at } };
-    });
-  }
-  const lims = limitsOf(usage).filter((l) => isNum(l.percent));
-  const byKind = (k) => lims.find((l) => l.kind === k);
-  const fromLimit = (l, key, label, block) => ({ key, label, v: { utilization: l.percent, resets_at: l.resets_at || null }, crit: l.severity === "critical", block });
-  if (isMeter(usage.five_hour)) out.push({ key: "five_hour", label: "Session (5-hour)", v: usage.five_hour, block: true });
-  else if (byKind("five_hour")) out.push(fromLimit(byKind("five_hour"), "five_hour", "Session (5-hour)", true));
-  else out.push({ key: "five_hour", label: "Session (5-hour)", v: { utilization: 0, resets_at: null }, noSession: true, block: true });
-  if (isMeter(usage.seven_day)) out.push({ key: "seven_day", label: "Weekly · all models", v: usage.seven_day, block: true });
-  else if (byKind("weekly_all")) out.push(fromLimit(byKind("weekly_all"), "seven_day", "Weekly · all models", true));
-  const scopedNames = new Set(), keys = new Set(["five_hour", "seven_day"]);
-  lims.forEach((l) => {
-    if (l.kind !== "weekly_scoped") return;
-    const label = scopeLabel(l) || "Scoped";
-    const key = "scoped:" + label;
-    if (keys.has(key)) return;
-    keys.add(key); scopedNames.add(label.toLowerCase());
-    const m = fromLimit(l, key, "Weekly · " + label, l.is_active !== false);
-    if (l.is_active === false) m.tag = "not in use";
-    out.push(m);
-  });
-  Object.keys(usage).forEach((k) => {
-    if (k === "five_hour" || k === "seven_day" || k === "seven_day_breakdown" || k === "extra_usage") return;
-    if (!isMeter(usage[k])) return;
-    const leg = LEGACY[k];
-    const model = leg ? leg[1] : (k.indexOf("seven_day_") === 0 ? k.slice(10).toLowerCase() : "");
-    if (model && scopedNames.has(model)) return;
-    const label = leg ? leg[0] : (k.indexOf("seven_day_") === 0 ? "Weekly · " + humanize(k.slice(10)) : humanize(k));
-    keys.add(k);
-    out.push({ key: k, label, v: usage[k], block: false });
-  });
-  lims.forEach((l) => {
-    if (HANDLED_KINDS.indexOf(l.kind) >= 0) return;
-    const sl = scopeLabel(l);
-    const label = humanize(l.kind || "limit") + (sl ? " · " + sl : "");
-    const key = "limit:" + (l.kind || "") + ":" + sl;
-    if (keys.has(key)) return;
-    keys.add(key);
-    const m = fromLimit(l, key, label, l.is_active !== false);
-    if (l.is_active === false) m.tag = "not in use";
-    out.push(m);
-  });
-  const x = usage.extra_usage;
-  if (x && typeof x === "object" && x.is_enabled === true) out.push({ key: "extra_usage", label: "Extra usage", v: x, extra: true });
-  return out;
 }
 function buildMeters(a, showAll) {
   const out = (Array.isArray(a.limits) ? a.limits : []).map((r) => ({ key: r.key, label: r.label, v: { utilization: r.percent, resets_at: r.resets_at, used_credits: r.used_credits, monthly_limit: r.monthly_limit }, crit: !!r.critical, noSession: !!r.no_session, tag: r.not_in_use ? "not in use" : "", extra: r.kind === "extra" }));
@@ -639,7 +571,7 @@ function avail(a) {
   const t = v.until ? new Date(v.until).getTime() : NaN;
   return { p: isNum(v.percent) ? v.percent : null, limited: v.blocked === true, until: isNaN(t) ? null : t };
 }
-function fiveHourReset(a) {
+function sessionReset(a) {
   const t = a.session_resets_at ? new Date(a.session_resets_at).getTime() : NaN;
   return isNaN(t) ? null : t;
 }
@@ -671,7 +603,7 @@ const DRAG_BTN = '<button class="icon-btn drag-handle" type="button" data-drag="
 function resetTs(a) {
   const v = avail(a);
   if (v.limited && v.until != null) return v.until;
-  return fiveHourReset(a);
+  return sessionReset(a);
 }
 function sortedAccounts() {
   const mode = sortMode();
@@ -799,6 +731,8 @@ async function load(force) {
     state.now = data.now || null;
     if (data.role === "admin" || data.role === "viewer" || data.role === "owner") state.role = data.role;
     state.server = { version: Number(data.version) || 1, setup: data.setup || null };
+    /* An older function: draw no Limits at all, and never fall back to anything else it sent */
+    if (!(state.server.version >= LIMITS_VERSION)) state.accounts = state.accounts.map((a) => Object.assign({}, a, { limits: undefined, availability: undefined, session_resets_at: undefined, product_shares: undefined }));
     if (prefsTimer == null) state.prefs = data.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs) ? data.prefs : {};
     state.lastRefresh = Date.now();
     render();
@@ -903,13 +837,23 @@ $("sortSel").addEventListener("change", () => {
 });
 
 /* customize limits */
+/* display only: a readable name for a hidden key that no Account reports right now (the one place the page reads a key) */
+function keyText(k) {
+  const p = String(k).split(":"), rest = (i) => p.slice(i).join(":");
+  if (k === "five_hour") return "Session (5-hour)";
+  if (k === "seven_day") return "Weekly / all models";
+  if (/^seven_day_/.test(k)) return "Weekly / " + humanize(k.slice(10));
+  if (p[0] === "scoped" && p.length > 1) return "Weekly / " + rest(1);
+  if (p[0] === "limit" && p.length > 1) return humanize(p[1] || "limit") + (rest(2) ? " / " + rest(2) : "");
+  if (p[0] === "codex" && p.length > 2) return p[1] + " / " + humanize(rest(2));
+  return humanize(k);
+}
+/* the Limits the cards show, then hidden ones no Account reports now, then Extra usage and the product bar */
 function limitOptions() {
-  const opts = [["five_hour", "Session (5-hour)"], ["seven_day", "Weekly · all models"]];
-  const seen = new Set(opts.map((o) => o[0]));
+  const opts = [], seen = new Set(["extra_usage", "breakdown"]);
   const add = (k, l) => { if (!seen.has(k)) { seen.add(k); opts.push([k, l]); } };
-  state.accounts.forEach((a) => allMeters(a.usage).forEach((m) => { if (m.key !== "extra_usage") add(m.key, m.label); }));
-  const hiddenLabel = (k) => k.indexOf("scoped:") === 0 ? "Weekly · " + k.slice(7) : k.indexOf("limit:") === 0 ? humanize(k.split(":")[1]) + (k.split(":")[2] ? " · " + k.split(":").slice(2).join(":") : "") : humanize(k);
-  hiddenSet().forEach((k) => { if (k !== "extra_usage" && k !== "breakdown") add(k, hiddenLabel(k)); });
+  state.accounts.forEach((a) => (Array.isArray(a.limits) ? a.limits : []).forEach((r) => { if (r && r.key) add(String(r.key), String(r.label || r.key)); }));
+  hiddenSet().forEach((k) => add(k, keyText(k)));
   opts.push(["extra_usage", "Extra usage"], ["breakdown", "Where weekly usage went"]);
   return opts;
 }

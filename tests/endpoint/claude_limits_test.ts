@@ -57,7 +57,7 @@ Deno.test("E1 a full response gives the Limits, availability, reset and shares",
     { key: "claude_code", label: "Claude Code", percent: 70 },
     { key: "chat", label: "Chat", percent: 30 },
   ]);
-  assert(a.usage && typeof a.usage === "object", "the raw response is still sent");
+  assert(!("usage" in a), "the raw response is not sent");
 });
 
 Deno.test("E2 a full Model limit does not block", OPTS, async () => {

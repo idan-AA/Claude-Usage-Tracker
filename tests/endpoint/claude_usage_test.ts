@@ -178,7 +178,7 @@ Deno.test("T8 a Conversation shows every field", OPTS, async () => {
   const c = makeConversation(env.shared.email, rows);
   assertEquals((await ingest([c])).status, 200);
   const r = await ownerHistory();
-  assertEquals(r.json.version, 5);
+  assert(r.json.version >= 5, "function version 5 or later");
   const e = findTop(r.json, c.id);
   assert(e, "Conversation present");
   const sum = (k: keyof RowIn) => rows.reduce((s, x) => s + Number(x[k]), 0);
@@ -276,7 +276,7 @@ Deno.test("T12 viewers get no cost field or email", OPTS, async () => {
 Deno.test("T13 the setup check covers the Conversation tables", OPTS, async () => {
   const r = await post("list", {}, env.keys.admin);
   assertEquals(r.status, 200);
-  assertEquals(r.json.version, 5);
+  assert(r.json.version >= 5, "function version 5 or later");
   assertEquals(r.json.setup.conversations, true);
 });
 
