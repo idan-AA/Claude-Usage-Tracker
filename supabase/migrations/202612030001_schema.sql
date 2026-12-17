@@ -444,6 +444,43 @@ $fn$;
 revoke all on function public.claude_usage_ingest(jsonb) from public, anon, authenticated;
 grant execute on function public.claude_usage_ingest(jsonb) to service_role;
 
+-- ---------------------------------------------------------------------------
+-- Weights for Weighted tokens: one row per model pattern, tried in ord order against the
+-- lower-cased model name; the first match wins and the last row (empty pattern) is the
+-- default for any other model. Unit: 1 = one fresh input token on Claude Opus 5.5.
+-- Each weight is the public API price divided by Opus 5.5's input price ($4 per million),
+-- from https://platform.claude.com/docs/en/about-claude/pricing as read on 2026-12-17.
+-- Cache writes use the 5-minute cache write price; Haiku 5.5 uses its prices for prompts
+-- up to 100K tokens. An estimate: the provider does not publish how tokens count against
+-- the Limits. To correct a weight, edit this list and run the script again.
+create or replace function public.claude_usage_weights()
+returns table (ord int, pat text, l text, w_in numeric, w_cw numeric, w_cr numeric, w_out numeric)
+language sql immutable
+set search_path = public
+as $fn$
+  select * from (values
+    (10, '(fable|mythos)-5-2', 'Fable 5.2', 2::numeric, 2.5::numeric, 0.05::numeric, 10::numeric),
+    (20, '(fable|mythos)-5-1', 'Fable 5.1', 2.5, 3.125, 0.0625, 12.5),
+    (30, '(fable|mythos)-5', 'Fable 5', 2.5, 3.125, 0.25, 12.5),
+    (40, 'opus-5-5', 'Opus 5.5', 1, 1.25, 0.05, 5),
+    (50, 'opus-(5|4-[5-8])', 'Opus 4.5 to 5', 1.25, 1.5625, 0.125, 6.25),
+    (60, 'opus-4', 'Opus 4 and 4.1', 3.75, 4.6875, 0.375, 18.75),
+    (70, 'sonnet-5-5', 'Sonnet 5.5', 0.5, 0.625, 0.025, 2.5),
+    (80, 'sonnet-5', 'Sonnet 5', 0.5, 0.625, 0.05, 2.5),
+    (90, 'sonnet-4', 'Sonnet 4 to 4.6', 0.75, 0.9375, 0.075, 3.75),
+    (100, 'haiku-5-5', 'Haiku 5.5', 0.025, 0.03125, 0.0025, 0.125),
+    (110, 'haiku-4-5', 'Haiku 4.5', 0.25, 0.3125, 0.025, 1.25),
+    (120, 'fable|mythos', 'Other Fable', 2, 2.5, 0.05, 10),
+    (130, 'opus', 'Other Opus', 1, 1.25, 0.05, 5),
+    (140, 'sonnet', 'Other Sonnet', 0.5, 0.625, 0.025, 2.5),
+    (150, 'haiku', 'Other Haiku', 0.25, 0.3125, 0.025, 1.25),
+    (999, '', 'Any other model (default)', 1, 1.25, 0.05, 5)
+  ) v(ord, pat, l, w_in, w_cw, w_cr, w_out)
+$fn$;
+
+revoke all on function public.claude_usage_weights() from public, anon, authenticated;
+grant execute on function public.claude_usage_weights() to service_role;
+
 -- Top Conversations for one time range, as JSON. Used by Insights.
 -- A row counts when its activity overlaps the range. Reports are matched to Claude Accounts
 -- by email, case-insensitively (a Codex Account never matches). When two Accounts share an
@@ -461,7 +498,17 @@ grant execute on function public.claude_usage_ingest(jsonb) to service_role;
 -- p_opts.pr (Project as stored), p_opts.mc (Machine as reported) and p_opts.models (array of exact
 -- model names) are row level filters: they narrow counts, top, projects, models, machines, big and
 -- bigc, and never any. Missing or empty means no filter; models that is not an array is ignored.
---   v         result version, 2
+--   v         result version, 3
+--   wt        Weighted tokens (see claude_usage_weights), on top, big, projects, models and machines.
+--   ep        estimated weekly Points = the Account's covered weekly Points times wt over the Account's
+--             Weighted tokens in the range (no row filters); null for unmatched rows.
+--   top       per Account, the union of the top N by tot and the top N by wt.
+--   cov       per visible Claude Account: w weekly Points measured in the range, wc the part during Active
+--             time with Conversation reports, act/actc Active time minutes and the covered part, wt Weighted
+--             tokens. Weekly Points and Active time follow claude_usage_report exactly. A snapshot interval
+--             is covered when a visible report row of the Account has first_at <= t and last_at + 10 minutes
+--             >= t minus the interval's span. Never filtered by pr, mc or models.
+--   wts       the weights used.
 --   big_ctx   the large-context mark: prefs.conv_large_ctx from claude_usage_config when it is a
 --             number (default 150000), clamped to 1000..10000000
 --   projects  per Account (null for unmatched) and Project: n Conversations, req, in/cw/cr/out, tot, ctx
@@ -508,20 +555,118 @@ thr as (
               from public.claude_usage_config where id = 1),
            150000), 1000), 10000000)::bigint as n
 ),
-rr as (
+wtab as (
+  select ord, pat, l, w_in, w_cw, w_cr, w_out from public.claude_usage_weights()
+),
+rv as (
+  -- Every visible row in the range, no row filters: shares and coverage read this (through rw).
   -- The range filter sits on the base table so claude_usage_conversations_day_idx is used.
   select c.*, pick.id as aid, pick.name as aname, coalesce(priv.pers, false) as pers,
          c.input_tokens + c.cache_write_tokens + c.cache_read_tokens + c.output_tokens as tk
     from public.claude_usage_conversations c
     left join pick on pick.em = lower(c.account_email)
     left join priv on priv.em = lower(c.account_email)
-   cross join f
    where c.day >= (p_since at time zone 'UTC')::date - 1 and c.day <= (p_until at time zone 'UTC')::date
      and c.last_at >= p_since and c.first_at < p_until
      and (p_personal or (pick.id is not null and not coalesce(priv.pers, false)))
-     and (f.pr is null or c.project = f.pr)
-     and (f.mc is null or c.machine = f.mc)
-     and (f.ms is null or c.model = any(f.ms))
+),
+wm as (
+  -- The weights of the first matching row (by ord) for each model name.
+  select x.model, w.w_in, w.w_cw, w.w_cr, w.w_out
+    from (select distinct model from rv) x
+   cross join lateral (select t.w_in, t.w_cw, t.w_cr, t.w_out
+                         from wtab t where lower(x.model) ~ t.pat order by t.ord limit 1) w
+),
+rw as (
+  select rv.*,
+         rv.input_tokens * wm.w_in + rv.cache_write_tokens * wm.w_cw
+           + rv.cache_read_tokens * wm.w_cr + rv.output_tokens * wm.w_out as wtk
+    from rv join wm on wm.model = rv.model
+),
+rr as (
+  -- Rows after the row level filters from p_opts: every Conversation figure reads this.
+  select rw.* from rw cross join f
+   where (f.pr is null or rw.project = f.pr)
+     and (f.mc is null or rw.machine = f.mc)
+     and (f.ms is null or rw.model = any(f.ms))
+),
+acw as (
+  select aid as a, sum(wtk) as wt from rw where aid is not null group by aid
+),
+cacc as (
+  -- Claude Accounts whose coverage this key may see.
+  select a.id as a
+    from public.claude_usage_accounts a
+    left join priv on priv.em = lower(a.account_email)
+   where a.provider = 'claude' and (p_personal or (not a.personal and not coalesce(priv.pers, false)))
+),
+hm as (
+  -- Copy of claude_usage_report's m, d and dd (weekly Points and Active time), only the columns needed.
+  select h.account_id as a, h.taken_at as t, x->>'key' as k, x->>'kind' as kind,
+         (x->>'percent')::numeric as p, nullif(x->>'resets_at', '')::timestamptz as r
+    from public.claude_usage_history h
+   cross join lateral jsonb_array_elements(h.meters) x
+   where h.taken_at >= p_since - interval '2 days' and h.taken_at < p_until
+     and (p_personal or not h.personal)
+     and (x->>'kind' is distinct from 'surface' or (x->>'of_limit')::boolean is true)
+     and h.account_id in (select a from cacc)
+),
+hd as (
+  select hm.*, lag(t) over w as pt, lag(p) over w as pp, lag(r) over w as pr
+    from hm window w as (partition by a, k order by t)
+),
+hdd as (
+  select a, t, kind,
+         case when pt is null or p is null then null
+              when (r is null and pr is null) or abs(extract(epoch from (r - pr))) < 600 then greatest(p - coalesce(pp, 0), 0)
+              else p end as dp
+    from hd
+   where t >= p_since
+),
+hs as (
+  select a, t,
+         coalesce(sum(dp) filter (where kind = 'weekly'), 0) as w,
+         coalesce(sum(dp) filter (where kind in ('session', 'weekly')), 0) > 0 as active
+    from hdd group by a, t
+),
+hsp as (
+  -- span: minutes since the previous snapshot of the Account (any snapshot), capped at 10, like span_prev.
+  select hs.*,
+         least(coalesce(extract(epoch from (t - lag(t) over (partition by a order by t))) / 60, 5), 10)::float8 as span
+    from hs
+),
+ev as (
+  -- Snapshot intervals with Active time (typ 1) and report rows (typ 0, reach = last activity plus 10 minutes).
+  select a, t as at, 1 as typ, w, span, null::timestamptz as re from hsp where active
+  union all
+  select aid, first_at, 0, null::numeric, null::float8, last_at + interval '10 minutes'
+    from rw where aid is not null
+),
+sw as (
+  -- One sort: reach = the latest end of any report row that started at or before this point.
+  select ev.*, max(re) over (partition by a order by at, typ rows between unbounded preceding and current row) as reach
+    from ev
+),
+cv as (
+  select a, sum(span) as act,
+         coalesce(sum(w) filter (where reach >= at - span * interval '1 minute'), 0) as wc,
+         coalesce(sum(span) filter (where reach >= at - span * interval '1 minute'), 0) as actc
+    from sw where typ = 1 group by a
+),
+hw as (
+  select a, sum(w) as w from hs group by a
+),
+cov as (
+  select c.a, coalesce(hw.w, 0) as w, coalesce(cv.wc, 0) as wc, coalesce(cv.act, 0) as act,
+         coalesce(cv.actc, 0) as actc, coalesce(acw.wt, 0) as wt
+    from cacc c
+    left join hw on hw.a = c.a
+    left join cv on cv.a = c.a
+    left join acw on acw.a = c.a
+   where coalesce(hw.w, 0) > 0 or coalesce(cv.act, 0) > 0 or coalesce(acw.wt, 0) > 0
+),
+est as (
+  select a, wt as awt, wc from cov where wt > 0
 ),
 mt as (
   select conversation_id, aid, model, sum(tk) as mtot from rr group by conversation_id, aid, model
@@ -542,7 +687,7 @@ conv as (
          min(first_at) as st, max(last_at) as en,
          sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
          sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
-         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot,
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, sum(wtk) as wt,
          max(max_context) as ctx, sum(tool_calls)::bigint as tools, sum(tool_errors)::bigint as terr,
          bool_or(agent = 'sub') as sub
     from rr group by conversation_id, aid
@@ -557,40 +702,59 @@ cm as (
     left join mm on mm.conversation_id = conv.c
                 and mm.ak = coalesce(conv.a, '00000000-0000-0000-0000-000000000000'::uuid)
 ),
+cme as (
+  -- ep: the Account's covered weekly Points times this share of its Weighted tokens (est reads unfiltered rows).
+  select cm.*, case when est.awt > 0 then round(est.wc * cm.wt / est.awt, 2) end as ep
+    from cm left join est on est.a = cm.a
+),
 ranked as (
-  select cm.*, row_number() over (partition by a order by tot desc, st, c) as rn from cm
+  select cme.*, row_number() over (partition by a order by tot desc, st, c) as rn,
+         row_number() over (partition by a order by wt desc, tot desc, st, c) as rnw
+    from cme
 ),
 prj as (
   select aid as a, project as pr, count(distinct conversation_id) as n,
          sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
          sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
-         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, max(max_context) as ctx,
-         row_number() over (partition by aid order by sum(tk) desc, project) as rn
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, sum(wtk) as wt, max(max_context) as ctx,
+         row_number() over (partition by aid order by sum(wtk) desc, sum(tk) desc, project) as rn
     from rr group by aid, project
+),
+prj2 as (
+  select prj.*, case when est.awt > 0 then round(est.wc * prj.wt / est.awt, 2) end as ep
+    from prj left join est on est.a = prj.a
 ),
 mdl as (
   select aid as a, model as m, count(distinct conversation_id) as n,
          sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
          sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
-         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, sum(wtk) as wt
     from rr group by aid, model
+),
+mdl2 as (
+  select mdl.*, case when est.awt > 0 then round(est.wc * mdl.wt / est.awt, 2) end as ep
+    from mdl left join est on est.a = mdl.a
 ),
 mch as (
   select g.*, coalesce(nullif(mm2.display_name, ''), g.k) as mc
     from (select aid as a, machine as k, count(distinct conversation_id) as n,
                  sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
                  sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
-                 sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot,
-                 row_number() over (partition by aid order by sum(tk) desc, machine) as rn
+                 sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, sum(wtk) as wt,
+                 row_number() over (partition by aid order by sum(wtk) desc, sum(tk) desc, machine) as rn
             from rr group by aid, machine) g
     left join public.claude_usage_machines mm2 on mm2.name = g.k
 ),
+mch2 as (
+  select mch.*, case when est.awt > 0 then round(est.wc * mch.wt / est.awt, 2) end as ep
+    from mch left join est on est.a = mch.a
+),
 bg as (
-  select cm.*, row_number() over (partition by a order by ctx desc, tot desc, c) as brn
-    from cm where ctx >= (select n from thr)
+  select cme.*, row_number() over (partition by a order by ctx desc, tot desc, c) as brn
+    from cme where ctx >= (select n from thr)
 )
 select jsonb_build_object(
-  'v', 2,
+  'v', 3,
   'since', p_since, 'until', p_until, 'tz', p_tz,
   -- any: stops at the first visible row of the whole table, no range filter.
   'any', exists (select 1
@@ -603,32 +767,39 @@ select jsonb_build_object(
   'top', (select coalesce(jsonb_agg(jsonb_build_object(
             'c', c, 'a', a, 'an', an, 'e', e, 'p', p, 'pr', pr, 'mc', mc, 'ms', ms,
             'start', st, 'end', en, 'mins', mins, 'req', req,
-            'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot,
-            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub) order by tot desc, st, c), '[]'::jsonb)
-            from ranked where rn <= (select n from lim)),
+            'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot, 'wt', round(wt), 'ep', ep,
+            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub) order by wt desc, tot desc, st, c), '[]'::jsonb)
+            from ranked where rn <= (select n from lim) or rnw <= (select n from lim)),
   'big_ctx', (select n from thr),
   'projects', (select coalesce(jsonb_agg(jsonb_build_object(
             'a', a, 'pr', pr, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
-            'tot', tot, 'ctx', ctx) order by tot desc, pr), '[]'::jsonb)
-            from prj where rn <= 100),
+            'tot', tot, 'wt', round(wt), 'ep', ep, 'ctx', ctx) order by wt desc, tot desc, pr), '[]'::jsonb)
+            from prj2 where rn <= 100),
   'models', (select coalesce(jsonb_agg(jsonb_build_object(
             'a', a, 'm', m, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
-            'tot', tot) order by tot desc, m), '[]'::jsonb)
-            from mdl),
+            'tot', tot, 'wt', round(wt), 'ep', ep) order by wt desc, tot desc, m), '[]'::jsonb)
+            from mdl2),
   'machines', (select coalesce(jsonb_agg(jsonb_build_object(
             'a', a, 'k', k, 'mc', mc, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
-            'tot', tot) order by tot desc, k), '[]'::jsonb)
-            from mch where rn <= 100),
+            'tot', tot, 'wt', round(wt), 'ep', ep) order by wt desc, tot desc, k), '[]'::jsonb)
+            from mch2 where rn <= 100),
   'bigc', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n)), '[]'::jsonb)
              from (select a, count(*) as n from bg group by a) q),
   'big', (select coalesce(jsonb_agg(jsonb_build_object(
             'c', c, 'a', a, 'an', an, 'p', p, 'pr', pr, 'mc', mc, 'ms', ms,
             'start', st, 'end', en, 'mins', mins, 'req', req,
-            'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot,
+            'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot, 'wt', round(wt), 'ep', ep,
             'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub)
             || case when p_personal then jsonb_build_object('e', e) else '{}'::jsonb end
             order by ctx desc, tot desc, c), '[]'::jsonb)
-            from bg where brn <= (select n from lim))
+            from bg where brn <= (select n from lim)),
+  'cov', (select coalesce(jsonb_agg(jsonb_build_object(
+            'a', a, 'w', round(w, 2), 'wc', round(wc, 2), 'act', round(act), 'actc', round(actc), 'wt', round(wt))
+            order by w desc, a), '[]'::jsonb)
+            from cov),
+  'wts', (select coalesce(jsonb_agg(jsonb_build_object(
+            'l', l, 'in', w_in, 'cw', w_cw, 'cr', w_cr, 'out', w_out) order by ord), '[]'::jsonb)
+            from wtab)
 );
 $fn$;
 

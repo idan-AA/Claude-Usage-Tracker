@@ -1461,17 +1461,20 @@ function convFam(m) {
   const f = ["opus", "sonnet", "haiku", "fable"].find((k) => s.indexOf(k) >= 0);
   return f || "other";
 }
-function convAgg(list, keyOf, labelOf) {
+function convAgg(list, keyOf, labelOf, sortBy) {
   const by = new Map();
   list.forEach((r) => {
     const k = keyOf(r);
     let x = by.get(k);
-    if (!x) { x = { key: k, label: labelOf(r), n: 0, req: 0, in: 0, cw: 0, cr: 0, out: 0, tot: 0, ctx: 0 }; by.set(k, x); }
+    if (!x) { x = { key: k, label: labelOf(r), n: 0, req: 0, in: 0, cw: 0, cr: 0, out: 0, tot: 0, ctx: 0, wt: 0, ep: null }; by.set(k, x); }
     x.n += Number(r.n) || 0; x.req += Number(r.req) || 0; x.in += Number(r.in) || 0; x.cw += Number(r.cw) || 0;
     x.cr += Number(r.cr) || 0; x.out += Number(r.out) || 0; x.tot += Number(r.tot) || 0;
     x.ctx = Math.max(x.ctx, Number(r.ctx) || 0);
+    x.wt += Number(r.wt) || 0;
+    if (r.ep != null) x.ep = (x.ep || 0) + (Number(r.ep) || 0);
   });
-  return Array.from(by.values()).sort((a, b) => b.tot - a.tot || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const sk = sortBy === "wt" ? "wt" : "tot";
+  return Array.from(by.values()).sort((a, b) => b[sk] - a[sk] || b.tot - a.tot || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 function convBtn(kind, value, label) {
   const F = INS.conv;
@@ -1480,7 +1483,38 @@ function convBtn(kind, value, label) {
     (on ? ' style="text-decoration:underline"' : "") + ">" + esc(label) + "</button>";
 }
 function convNum(n) { return '<td class="r" data-tip="' + esc(Number(n || 0).toLocaleString()) + '">' + esc(fmtTok(n)) + "</td>"; }
-function convRowHtml(r, accs) {
+const CONV_EST = "An estimate: the provider does not publish how it converts tokens to Limit percent.";
+const CONV_EP_TIP = "Estimated weekly Points: the Account's weekly Points measured while its Machines were reporting, times this item's share of the Account's Weighted tokens in the range. Points from Active time without reports are left out. " + CONV_EST;
+function convW(C) { return !!C && C.v >= 3; }
+function convPts(n) {
+  if (n == null) return "";
+  n = Number(n) || 0;
+  if (n === 0) return "0";
+  if (n > 0 && n < 0.05) return "<0.1";
+  return String(r1(n));
+}
+function convCov(C) {
+  const m = new Map();
+  ((C && C.cov) || []).forEach((x) => { if (x && x.a) m.set(x.a, x); });
+  return m;
+}
+function convWtsTip(C) {
+  return "Weighted tokens: each token kind and model weighed by the ratios of the public API prices; 1 = one fresh input token on Opus 5.5. " + CONV_EST +
+    ((C && C.wts) || []).map((w) => "\n" + w.l + ": input " + w.in + ", cache write " + w.cw + ", cache read " + w.cr + ", output " + w.out).join("");
+}
+function convEpCell(r, cov) {
+  if (!r.a) return '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>';
+  const c = cov.get(r.a);
+  let tip = "Estimate: " + Number(r.ep || 0).toFixed(2) + " weekly Points.";
+  if (c && Number(c.wt) > 0) {
+    tip += " " + Math.round(Number(r.wt) / Number(c.wt) * 100) + "% of the Account's Weighted tokens, times " + r1(Number(c.wc)) + " covered weekly Points";
+    if (Number(c.wc) < Number(c.w)) tip += " (of " + r1(Number(c.w)) + " measured; the rest had no reports)";
+    tip += ".";
+  }
+  tip += "\n" + CONV_EST;
+  return '<td class="r" data-tip="' + esc(tip) + '">' + esc(convPts(r.ep)) + "</td>";
+}
+function convRowHtml(r, accs, C, cov) {
   let who;
   if (r.a) {
     const nm = (accs.get(r.a) || {}).name || r.an || "Unnamed";
@@ -1493,27 +1527,43 @@ function convRowHtml(r, accs) {
     "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
     '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
     "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" +
-    convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + "</tr>";
+    convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + (convW(C) ? convNum(r.wt) + convEpCell(r, cov) : "") + "</tr>";
 }
-const CONV_HEAD = '<thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
-  '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th><th class="r">Total</th><th class="r">Largest context</th></tr></thead>';
+function convSortTh(key, label, sortable, tip) {
+  const cur = INS.convSort === "tot" ? "tot" : "wt";
+  const t = tip ? ' data-tip="' + esc(tip) + '"' : "";
+  if (!sortable) return '<th class="r"' + t + ">" + esc(label) + "</th>";
+  const on = cur === key;
+  return '<th class="r" aria-sort="' + (on ? "descending" : "none") + '"' + t + '><button type="button" class="acct-link" data-conv-sort="' + esc(key) + '"' + (on ? ' style="text-decoration:underline"' : "") + ">" + esc(label) + "</button></th>";
+}
+function convHead(C, sortable) {
+  const w = convW(C);
+  return '<thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
+    '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th>' +
+    (w ? convSortTh("tot", "Total", sortable) : '<th class="r">Total</th>') + '<th class="r">Largest context</th>' +
+    (w ? convSortTh("wt", "Weighted tokens", sortable, convWtsTip(C)) + '<th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") + "</tr></thead>";
+}
 /* one breakdown table: a clickable name, a share bar and the figures */
-function convBreakTable(list, kind, withCtx, noun) {
+function convBreakTable(list, kind, withCtx, noun, C) {
   if (!list.length) return "";
-  const all = sum(list, (x) => x.tot), max = Math.max(...list.map((x) => x.tot));
+  const W = convW(C), sk = W ? "wt" : "tot";
+  const all = sum(list, (x) => x[sk]), max = Math.max(...list.map((x) => x[sk]));
   const body = list.slice(0, 15).map((x) => {
-    const pct = all > 0 ? Math.round(x.tot / all * 100) : 0;
+    const pct = all > 0 ? Math.round(x[sk] / all * 100) : 0;
     const nm = x.label || (kind === "pr" ? "No Project" : "Unknown");
     const lab = kind === "mc" && x.label !== x.key ? '<span data-tip="' + esc(x.key) + '">' + convBtn(kind, x.key, nm) + "</span>" : convBtn(kind, x.key, nm);
     const tip = "Input " + Number(x.in).toLocaleString() + "\nCache writes " + Number(x.cw).toLocaleString() + "\nCache reads " + Number(x.cr).toLocaleString() + "\nOutput " + Number(x.out).toLocaleString();
-    return "<tr><td>" + lab + "</td><td>" + hbar(x.tot, max, pct + "%") + "</td>" + convNum(x.n) + convNum(x.req) + convNum(x.out) +
-      '<td class="r" data-tip="' + esc(tip) + '">' + esc(fmtTok(x.tot)) + "</td>" + (withCtx ? convNum(x.ctx) : "") + "</tr>";
+    return "<tr><td>" + lab + "</td><td>" + hbar(x[sk], max, pct + "%") + "</td>" + convNum(x.n) + convNum(x.req) + convNum(x.out) +
+      '<td class="r" data-tip="' + esc(tip) + '">' + esc(fmtTok(x.tot)) + "</td>" +
+      (W ? convNum(x.wt) + (x.ep == null ? '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>' : '<td class="r" data-tip="' + esc(CONV_EP_TIP) + '">' + esc(convPts(x.ep)) + "</td>") : "") +
+      (withCtx ? convNum(x.ctx) : "") + "</tr>";
   }).join("");
   return '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>' + (kind === "pr" ? "Project" : "Machine") + '</th><th>Share</th><th class="r">Conversations</th><th class="r">Requests</th><th class="r">Output</th><th class="r">Total</th>' +
+    (W ? '<th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
     (withCtx ? '<th class="r">Largest context</th>' : "") + "</tr></thead><tbody>" + body + "</tbody></table></div>" +
     (list.length > 15 ? '<p class="note">Showing 15 of ' + esc(list.length.toLocaleString()) + " " + noun + ".</p>" : "");
 }
-function convMixHtml(models, accs) {
+function convMixHtml(models, accs, W) {
   const total = sum(models, (x) => x.tot);
   if (!(total > 0)) return "";
   const byFam = convAgg(models, (x) => convFam(x.m), (x) => convFam(x.m));
@@ -1521,7 +1571,7 @@ function convMixHtml(models, accs) {
     const x = list.find((y) => y.key === f.k);
     if (!x || !(x.tot > 0)) return "";
     const pct = x.tot / tot * 100;
-    let tip = f.label + ": " + Math.round(pct) + "% of reported tokens (" + fmtTok(x.tot) + ")";
+    let tip = f.label + ": " + Math.round(pct) + "% of reported tokens (" + fmtTok(x.tot) + ")" + (W ? "\nWeighted tokens " + fmtTok(x.wt) : "");
     if (withTip) tip += "\n" + convAgg(models.filter((y) => convFam(y.m) === f.k), (y) => y.m, (y) => y.m).map((y) => shortModel(y.key) + ": " + fmtTok(y.tot) + ", output " + fmtTok(y.out)).join("\n");
     return '<span style="width:' + pct + "%;background:" + f.col + '" data-tip="' + esc(tip) + '"></span>';
   }).join("") + "</div>";
@@ -1558,37 +1608,61 @@ function convHtml(d) {
   const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
   if (!C.any) return head + '<p class="empty-note" style="margin:0">No Machine has sent Conversation reports yet.</p></div>';
   const src = F ? (F.data && F.data.conversations) || {} : C;
-  const rows = (src.top || []).filter((r) => keep(r.a));
+  const W = convW(C), Ws = convW(src);
+  const sk = Ws ? (INS.convSort === "tot" ? "tot" : "wt") : "tot";
+  let rows = (src.top || []).filter((r) => keep(r.a));
+  if (Ws) rows = rows.slice().sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (String(x.start) < String(y.start) ? -1 : String(x.start) > String(y.start) ? 1 : 0) || (String(x.c) < String(y.c) ? -1 : String(x.c) > String(y.c) ? 1 : 0));
   const total = sum((src.counts || []).filter((x) => keep(x.a)), (x) => x.n);
   let note = "";
   if (F) {
     const lab = F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
     note = '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
   }
+  if (W) {
+    const partial = (C.cov || []).filter((x) => x && keep(x.a) && Number(x.w) > 0 && Number(x.wc) < 0.95 * Number(x.w)).length;
+    if (partial > 0) note += '<p class="note">Partial picture for ' + partial + (partial === 1 ? " Account" : " Accounts") + ": some of their Active time had no Conversation reports, so those Points are left out of the estimates. See Coverage of the reports below.</p>";
+  }
   let inner;
   if (F && F.state === "loading") inner = '<div class="dlg-busy">Loading…</div>';
   else if (F && F.state === "err") inner = '<div class="dlg-err">' + esc(F.err) + "</div>";
   else if (!rows.length) inner = '<p class="empty-note" style="margin:0">No Conversation reports in this range' + (INS.filter || F ? " for this selection" : "") + ".</p>";
-  else inner = '<div class="tbl-wrap"><table class="tbl">' + CONV_HEAD + "<tbody>" + rows.slice(0, 20).map((r) => convRowHtml(r, accs)).join("") + "</tbody></table></div>" +
+  else inner = '<div class="tbl-wrap"><table class="tbl">' + convHead(src, true) + "<tbody>" + rows.slice(0, 20).map((r) => convRowHtml(r, accs, src, convCov(src))).join("") + "</tbody></table></div>" +
     (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "");
-  let out = '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><div class="sub">Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.</div>' +
+  let out = '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><div class="sub">' + (W
+    ? "Conversations reported by each Machine\'s Reporter, ranked by Weighted tokens (click Total to rank by total tokens). Weighted tokens and Est. Points are estimates: the provider does not publish how it converts tokens to Limit percent. Figures cover the part of each Conversation inside this range."
+    : "Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.") + "</div>" +
     note + inner + "</div>";
+  if (C.v >= 2 && C.v < 3 && isAdmin()) {
+    out += '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see Weighted tokens, estimated Points and coverage.</p></div>';
+  }
   if (!(C.v >= 2)) {
     return out + (isAdmin() ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see usage by Project, Model mix, usage by Machine and large contexts.</p></div>' : "");
   }
-  const prs = convAgg((C.projects || []).filter((x) => keep(x.a)), (x) => x.pr, (x) => x.pr);
-  out += detSec("conv-pr", "Usage by Project", "Reported tokens per Project (the folder a Conversation ran in) in this range. Click a Project to see only its Conversations above.", convBreakTable(prs, "pr", true, "Projects"));
+  if (W) {
+    const covRows = (C.cov || []).filter((x) => x && keep(x.a)).sort((x, y) => (Number(y.w) || 0) - (Number(x.w) || 0));
+    const covBody = covRows.map((x) => {
+      const w = Number(x.w) || 0, wc = Number(x.wc) || 0, wtk = Number(x.wt) || 0;
+      const pct = w > 0 ? Math.round(wc / w * 100) : 0;
+      const nm = x.a ? (accs.get(x.a) || {}).name || "Unnamed" : "Unnamed";
+      const pic = w <= 0 ? "No weekly Points measured in this range." : wtk <= 0 ? "No reports: its usage is a gap, not low usage." : wc >= 0.95 * w ? "Covered" : "Partial picture: " + r1(w - wc) + " weekly Points had no reports and are not spread over its Conversations.";
+      return "<tr><td>" + (x.a ? '<button class="acct-link" type="button" data-ins-acct="' + esc(x.a) + '">' + esc(nm) + "</button>" : esc(nm)) + '</td><td class="r">' + esc(r1(w)) + "</td><td>" + hbar(wc, w, pct + "%") + '</td><td class="r">' + esc(hrs(Number(x.actc) || 0) + " of " + hrs(Number(x.act) || 0)) + "</td>" + convNum(wtk) + "<td>" + esc(pic) + "</td></tr>";
+    }).join("");
+    out += detSec("conv-cov", "Coverage of the reports", "How much of each Account's measured weekly Points in this range happened while one of its Machines was reporting (Conversation reports during its Active time). Points from Active time without reports are left out of the estimated Points, so a Machine that is not reporting shows here as a gap, not as low usage.",
+      covRows.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Account</th><th class="r">Weekly Points</th><th>Covered</th><th class="r">Active time covered</th><th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th>Picture</th></tr></thead><tbody>' + covBody + "</tbody></table></div>" : "");
+  }
+  const prs = convAgg((C.projects || []).filter((x) => keep(x.a)), (x) => x.pr, (x) => x.pr, W ? "wt" : "tot");
+  out += detSec("conv-pr", "Usage by Project", (W ? "Reported tokens and Weighted tokens per Project" : "Reported tokens per Project") + " (the folder a Conversation ran in) in this range. Click a Project to see only its Conversations above.", convBreakTable(prs, "pr", true, "Projects", C));
   out += detSec("conv-mix", "Model mix", "How reported tokens split across models, for the Accounts in view and per Account. This is not Model share (the Models block under More detail), which is the provider's own Fable figure from the Weekly limit. Click a model family to see only its Conversations above.",
-    convMixHtml((C.models || []).filter((x) => keep(x.a)), accs));
-  const mcs = convAgg((C.machines || []).filter((x) => keep(x.a)), (x) => x.k, (x) => x.mc || x.k);
-  out += detSec("conv-mc", "Usage by Machine", "Reported tokens per Machine (the computer that sent the reports). Click a Machine to see only its Conversations above.", convBreakTable(mcs, "mc", false, "Machines"));
+    convMixHtml((C.models || []).filter((x) => keep(x.a)), accs, W));
+  const mcs = convAgg((C.machines || []).filter((x) => keep(x.a)), (x) => x.k, (x) => x.mc || x.k, W ? "wt" : "tot");
+  out += detSec("conv-mc", "Usage by Machine", (W ? "Reported tokens and Weighted tokens per Machine" : "Reported tokens per Machine") + " (the computer that sent the reports). Click a Machine to see only its Conversations above.", convBreakTable(mcs, "mc", false, "Machines", C));
   const bigCtx = Number(C.big_ctx) || 150000;
   const bigs = (C.big || []).filter((r) => keep(r.a)).sort((x, y) => (Number(y.ctx) || 0) - (Number(x.ctx) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0));
   const bigN = sum((C.bigc || []).filter((x) => keep(x.a)), (x) => x.n);
   const admin = isAdmin();
   const mark = admin ? '<div class="th-row"><label for="convCtx">Mark at</label><input id="convCtx" class="field" type="number" min="1" max="10000" step="1" inputmode="numeric" data-conv-ctx value="' + esc(String(bigCtx / 1000)) + '" aria-label="Large context mark in thousands of tokens" autocomplete="off" data-1p-ignore data-lpignore="true"><span>thousand tokens, for everyone. Empty means 150.</span></div>' : "";
   const bigInner = (bigs.length
-    ? '<div class="tbl-wrap"><table class="tbl">' + CONV_HEAD + "<tbody>" + bigs.slice(0, 20).map((r) => convRowHtml(r, accs)).join("") + "</tbody></table></div>" +
+    ? '<div class="tbl-wrap"><table class="tbl">' + convHead(C, false) + "<tbody>" + bigs.slice(0, 20).map((r) => convRowHtml(r, accs, C, convCov(C))).join("") + "</tbody></table></div>" +
       (bigN > 20 ? '<p class="note">Showing 20 of ' + esc(bigN.toLocaleString()) + " Conversations.</p>" : "")
     : '<p class="empty-note" style="margin:0">No Conversation reached this mark in this range' + (INS.filter ? " for this selection" : "") + ".</p>");
   out += detSec("conv-big", "Conversations with a large context", "Every request resends the whole context, so a long Conversation with a large context uses a lot on each turn. Listed when its largest context reached " + esc(fmtTok(bigCtx)) + " tokens or more in this range." + (admin ? "" : " The admin sets this mark."),
@@ -1818,6 +1892,14 @@ $("insBody").addEventListener("change", async (ev) => {
     handleErr(e);
   }
   loadIns();
+});
+$("insBody").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-conv-sort]");
+  if (!b || !INS.data) return;
+  INS.convSort = b.dataset.convSort === "tot" ? "tot" : "wt";
+  renderIns();
+  const again = document.querySelector('[data-conv-sort="' + INS.convSort + '"]');
+  if (again && again.focus) again.focus();
 });
 
 /* tooltip for anything with data-tip */
