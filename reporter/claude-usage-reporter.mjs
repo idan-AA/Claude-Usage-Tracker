@@ -3,7 +3,9 @@
 //
 // One self-contained script that runs on a Machine as two Claude Code hooks (Stop after each turn, SessionEnd when a
 // Conversation ends). It reads the current Conversation's main transcript and posts that Conversation's cumulative totals,
-// split by UTC day, model and agent kind, to the usage endpoint with the Reporter key.
+// split by UTC day, model and agent kind, to the usage endpoint with the Reporter key. A hook run also catches up on other
+// transcripts that changed since they were last reported (a small state file keeps their size and time) and sends them in the
+// same post, a bounded number per run.
 //
 // Sent: the Conversation id, the Account email, the Project (a folder name, never a path), the Machine name, the Claude Code
 // version, and per UTC day, model and agent kind: requests, four token counts, largest context, tool calls, tool errors,
@@ -23,13 +25,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+
+const STARTED = Date.now();
+
+// Limits of the catch-up (hook runs and backfill).
+const ACTIVE_MS = 120000;
+const HOOK_READ_BUDGET_MS = 4000;
+const HOOK_READ_MAX_BYTES = 33554432;
+const HOOK_BATCH = { conversations: 50, rows: 1000, chars: 500000 };
+const BACKFILL_BATCH = { conversations: 200, rows: 2000, chars: 900000 };
+const LOCK_STALE_MS = 90000;
+const BACKFILL_LOCK_WAIT_MS = 5000;
+const BACKFILL_POST_TIMEOUT_MS = 20000;
 
 const USAGE = `Claude usage Reporter
 
 Usage:
-  node claude-usage-reporter.mjs                        Hook run (Claude Code pipes hook JSON into stdin).
+  node claude-usage-reporter.mjs                        Hook run (Claude Code pipes hook JSON into stdin). It also catches up
+                                                        on other transcripts that changed since they were last reported.
   node claude-usage-reporter.mjs --dry-run [--transcript <path>] [--session-id <id>] [--cwd <dir>]
                                                         Print the exact report and send nothing.
   node claude-usage-reporter.mjs install --endpoint <url> --key <Reporter key> [--machine <name>] [--node <path>] [--no-check]
@@ -45,6 +61,9 @@ function claudeDir() {
 }
 function reporterDir() { return path.join(claudeDir(), "usage-reporter"); }
 function configPath() { return path.join(reporterDir(), "config.json"); }
+function projectsDir() { return path.join(claudeDir(), "projects"); }
+function statePath() { return path.join(reporterDir(), "state.json"); }
+function lockPath() { return path.join(reporterDir(), "state.lock"); }
 function accountSettingsCandidates() {
   const files = [];
   if (process.env.CLAUDE_CONFIG_DIR) files.push(path.join(claudeDir(), ".claude.json"));
@@ -408,13 +427,214 @@ function prepare({ transcriptPath, sessionId, hookCwd, config }) {
   return prepareConversation({ id, files: [{ path: transcriptPath, agent: "main" }], hookCwd, ctx: makeContext(config) });
 }
 
+// ---------------------------------------------------------------- transcripts, state and lock (I-8, I-10, I-11)
+
+// Seam for sub-agent files: lists main transcripts only, <dir>/<folder>/<id>.jsonl, nothing deeper.
+function discoverTranscripts(dir) {
+  const out = { ok: true, code: "", failedFolders: new Set(), entries: [] };
+  let top;
+  try { top = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) {
+    if (err && err.code === "ENOENT") return out;
+    out.ok = false; out.code = (err && typeof err.code === "string" && err.code) || "error";
+    return out;
+  }
+  for (const d of top) {
+    if (!d.isDirectory()) continue;
+    const folder = d.name;
+    let names;
+    try { names = fs.readdirSync(path.join(dir, folder), { withFileTypes: true }); } catch { out.failedFolders.add(folder); continue; }
+    for (const f of names) {
+      if (!f.isFile() || !f.name.endsWith(".jsonl")) continue;
+      const id = f.name.slice(0, -6);
+      if (!ID_RE.test(id)) continue;
+      const file = path.join(dir, folder, f.name);
+      let st;
+      try { st = fs.statSync(file); } catch { continue; }
+      if (!st.isFile()) continue;
+      out.entries.push({ path: file, folder, id, key: folder + "/" + id, size: st.size, mtimeMs: st.mtimeMs });
+    }
+  }
+  return out;
+}
+function conversationFiles(entry) { return [{ path: entry.path, agent: "main" }]; }
+function conversationSignature(entry) { return `${entry.size}:${Math.trunc(entry.mtimeMs)}`; }
+
+function newState() {
+  const state = { v: 1, createdAt: Date.now(), backfillSince: null, files: Object.create(null) };
+  Object.defineProperty(state, "dirty", { value: true, writable: true, enumerable: false });
+  return state;
+}
+
+// A state that is missing, does not parse or has another version is replaced by a new one (logged only when the file existed).
+function loadState() {
+  let text;
+  try { text = fs.readFileSync(statePath(), "utf8"); } catch { return newState(); }
+  let v = null;
+  try { v = JSON.parse(text); } catch { v = null; }
+  if (!isObj(v) || v.v !== 1 || typeof v.createdAt !== "number" || !Number.isFinite(v.createdAt) || !isObj(v.files)) {
+    log("warn", "state was unreadable or from another version; starting a new one");
+    return newState();
+  }
+  const state = newState();
+  state.dirty = false;
+  state.createdAt = v.createdAt;
+  state.backfillSince = typeof v.backfillSince === "number" && Number.isFinite(v.backfillSince) ? v.backfillSince : null;
+  for (const folder of Object.keys(v.files)) {
+    if (!isObj(v.files[folder])) continue;
+    const m = Object.create(null);
+    for (const id of Object.keys(v.files[folder])) if (typeof v.files[folder][id] === "string") m[id] = v.files[folder][id];
+    state.files[folder] = m;
+  }
+  return state;
+}
+
+const sleepMs = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no sleep */ } };
+
+// Writes to a temp file, then renames over state.json (3 tries: Windows can refuse a rename while another process reads).
+// Never throws. Only called while holding the lock.
+function saveState(state) {
+  const tmp = path.join(reporterDir(), `state.json.tmp-${process.pid}`);
+  try {
+    fs.mkdirSync(reporterDir(), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    let last = null;
+    for (let i = 0; i < 3; i++) {
+      try { fs.renameSync(tmp, statePath()); state.dirty = false; return true; } catch (err) { last = err; if (i < 2) sleepMs(50); }
+    }
+    throw last;
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ }
+    log("warn", `state not saved: ${errorLabel(err)}`);
+    return false;
+  }
+}
+
+function baselineMs(state, config) {
+  const inst = installedAtMs(config);
+  const first = inst !== null ? inst : state.createdAt;
+  return typeof state.backfillSince === "number" ? Math.min(first, state.backfillSince) : first;
+}
+
+const stripFlag = (v) => v.replace(/:[or]$/, "");
+function stateValue(state, folder, id) {
+  const m = state.files[folder];
+  return m && typeof m[id] === "string" ? m[id] : undefined;
+}
+const isUpToDate = (state, folder, id, sig) => { const v = stateValue(state, folder, id); return v !== undefined && stripFlag(v) === sig; };
+function setStateValue(state, folder, id, value) {
+  let m = state.files[folder];
+  if (!m) { m = Object.create(null); state.files[folder] = m; }
+  if (m[id] !== value) { m[id] = value; state.dirty = true; }
+}
+
+// The lock: an exclusive-create file holding "<pid> <token>", stale after LOCK_STALE_MS by modification time.
+let heldLock = null;
+function acquireLock() {
+  const token = crypto.randomBytes(8).toString("hex");
+  const text = `${process.pid} ${token}`;
+  try { fs.mkdirSync(reporterDir(), { recursive: true }); } catch { /* the open below fails the same way */ }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath(), "wx");
+      try { fs.writeSync(fd, text); } finally { fs.closeSync(fd); }
+      return { token, text };
+    } catch (err) {
+      if (!err || err.code !== "EEXIST" || attempt === 1) return null;
+      try {
+        if (Date.now() - fs.statSync(lockPath()).mtimeMs <= LOCK_STALE_MS) return null;
+        fs.unlinkSync(lockPath());
+      } catch { /* gone already: try once more */ }
+    }
+  }
+  return null;
+}
+function releaseLock(lock) {
+  try {
+    if (lock && fs.readFileSync(lockPath(), "utf8") === lock.text) fs.unlinkSync(lockPath());
+  } catch { /* never throws */ }
+}
+function touchLock() {
+  try { const now = new Date(); fs.utimesSync(lockPath(), now, now); } catch { /* best effort */ }
+}
+function releaseHeld() {
+  const l = heldLock;
+  heldLock = null;
+  releaseLock(l);
+}
+
+// ---------------------------------------------------------------- batches (D9, D13, D18)
+
+function newBatch() { return { items: [], counted: 0, rows: 0, chars: 40, ids: new Set() }; }
+
+// item: { key, folder, id, signature, conversation, chars, current? }. The current Conversation (first, never counted against
+// the Conversation limit) is always allowed into an empty batch. Returns false when the item does not fit.
+function addToBatch(batch, item, limits) {
+  const id = item.conversation.id;
+  if (batch.ids.has(id)) return false;
+  if (batch.items.length > 0) {
+    if (!item.current && batch.counted >= limits.conversations) return false;
+    if (batch.rows + item.conversation.rows.length > limits.rows) return false;
+    if (batch.chars + item.chars > limits.chars) return false;
+  }
+  batch.items.push(item);
+  batch.ids.add(id);
+  if (!item.current) batch.counted++;
+  batch.rows += item.conversation.rows.length;
+  batch.chars += item.chars;
+  return true;
+}
+
+// Marks the state from the endpoint's answer. 200: every item with a state key. 400 naming conversations[<i>]: only item i
+// (rejected, not retried until its transcript changes). Anything else: nothing.
+function markResult(state, batch, res) {
+  if (res.ok) {
+    for (const it of batch.items) if (it.folder) setStateValue(state, it.folder, it.id, it.signature);
+    return { ok: true, rejectedId: null, message: "" };
+  }
+  if (res.status === 400) {
+    const m = /"error"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(res.text || "");
+    let message = m ? m[1] : "";
+    try { const j = JSON.parse(res.text); if (isObj(j) && typeof j.error === "string") message = j.error; } catch { /* text was cut: use the pattern */ }
+    const idx = /^conversations\[(\d+)\]/.exec(message);
+    const it = idx ? batch.items[Number(idx[1])] : undefined;
+    if (it) {
+      if (it.folder) setStateValue(state, it.folder, it.id, it.signature + ":r");
+      return { ok: false, rejectedId: it.conversation.id, message };
+    }
+  }
+  return { ok: false, rejectedId: null, message: "" };
+}
+
+function pruneState(state, d) {
+  if (!d.ok) return;
+  const live = new Map();
+  for (const e of d.entries) { let s = live.get(e.folder); if (!s) { s = new Set(); live.set(e.folder, s); } s.add(e.id); }
+  for (const folder of Object.keys(state.files)) {
+    if (d.failedFolders.has(folder)) continue;
+    const ids = live.get(folder);
+    if (!ids) { delete state.files[folder]; state.dirty = true; continue; }
+    for (const id of Object.keys(state.files[folder])) if (!ids.has(id)) { delete state.files[folder][id]; state.dirty = true; }
+  }
+}
+
 // ---------------------------------------------------------------- hook run
 
+function logNotes(id, notes) {
+  for (const n of notes) {
+    if (n === NO_EMAIL) log("warn", `skipped ${id}: no Account email found (is Claude Code signed in?)`);
+    else log("warn", `${id}: ${n}`);
+  }
+}
+const batchItem = (entry, signature, conversation, extra = {}) => ({
+  key: entry.key, folder: entry.folder, id: entry.id, signature, conversation, chars: JSON.stringify(conversation).length + 1, ...extra,
+});
+
 async function hookRun() {
-  const watchdog = setTimeout(() => { log("error", "unexpected: gave up after 15 s"); process.exit(0); }, 15000);
+  const watchdog = setTimeout(() => { log("error", "unexpected: gave up after 15 s"); releaseHeld(); process.exit(0); }, 15000);
   watchdog.unref();
   const crash = (err) => {
     log("error", "unexpected: " + errorLabel(err));
+    releaseHeld();
     process.exit(0);
   };
   process.on("uncaughtException", crash);
@@ -425,31 +645,109 @@ async function hookRun() {
   if (!isObj(input)) { log("warn", "skipped: hook input is not JSON"); return; }
   const config = loadConfig();
   if (!usableConfig(config)) { log("warn", "skipped: no usable config (run install)"); return; }
+  try { await hookWork(input, config); } finally { releaseHeld(); }
+}
+
+async function hookWork(input, config) {
+  const ctx = makeContext(config);
+  const lock = acquireLock();
+  heldLock = lock;
+  const state = loadState();
+  if (!lock) log("info", "sweep skipped: another Reporter run is busy");
+  const batch = newBatch();
+
+  // The current Conversation goes first. It has a state key only when its transcript sits directly in a folder of projects.
   const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
-  let prep;
-  try {
-    prep = prepare({ transcriptPath, sessionId: input.session_id, hookCwd: input.cwd, config });
-  } catch {
-    log("warn", "skipped: transcript not readable");
-    return;
+  const curId = conversationId(input.session_id, transcriptPath);
+  let curKey = null;
+  if (!curId) log("warn", "skipped: no valid Conversation id");
+  else {
+    let cur = null;
+    if (transcriptPath) {
+      const rel = path.relative(projectsDir(), transcriptPath);
+      const parts = rel.split(path.sep);
+      if (rel && !path.isAbsolute(rel) && parts.length === 2 && parts[0] !== ".." && parts[1].endsWith(".jsonl") && ID_RE.test(parts[1].slice(0, -6))) {
+        cur = { folder: parts[0], id: parts[1].slice(0, -6), key: parts[0] + "/" + parts[1].slice(0, -6) };
+        curKey = cur.key;
+      }
+    }
+    let st = null;
+    try { st = fs.statSync(transcriptPath); } catch { log("warn", "skipped: transcript not readable"); }
+    if (st) {
+      const sig = conversationSignature({ size: st.size, mtimeMs: st.mtimeMs });
+      if (!(cur && isUpToDate(state, cur.folder, cur.id, sig))) {
+        let prep = null;
+        try {
+          prep = prepareConversation({ id: curId, files: [{ path: transcriptPath, agent: "main" }], hookCwd: input.cwd, ctx });
+        } catch { log("warn", "skipped: transcript not readable"); }
+        if (prep) {
+          if (!prep.optedOut) logNotes(prep.id, prep.notes);
+          if (!prep.conversation) { if (cur) setStateValue(state, cur.folder, cur.id, sig + (prep.optedOut ? ":o" : "")); }
+          else addToBatch(batch, batchItem(cur || { key: null, folder: null, id: curId }, sig, prep.conversation, { current: true }), HOOK_BATCH);
+        }
+      }
+    }
   }
-  if (!prep.id) { log("warn", "skipped: no valid Conversation id"); return; }
-  for (const n of prep.notes) {
-    if (n === NO_EMAIL) log("warn", `skipped ${prep.id}: no Account email found (is Claude Code signed in?)`);
-    else log("warn", `${prep.id}: ${n}`);
+
+  // Sweep: other main transcripts that changed since they were last reported. Only while holding the lock.
+  let d = null, left = 0;
+  if (lock) {
+    d = discoverTranscripts(projectsDir());
+    if (!d.ok) log("warn", `sweep skipped: projects folder not readable (${d.code})`);
+    else {
+      const base = baselineMs(state, config);
+      const quietBefore = Date.now() - ACTIVE_MS;
+      const cands = [];
+      for (const e of d.entries) {
+        if (e.key === curKey) continue;
+        const sig = conversationSignature(e);
+        if (isUpToDate(state, e.folder, e.id, sig)) continue;
+        if (stateValue(state, e.folder, e.id) === undefined && e.mtimeMs < base) continue;
+        if (e.mtimeMs > quietBefore) continue;
+        cands.push(e);
+      }
+      cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      let bytesRead = 0;
+      for (const e of cands) {
+        if (Date.now() - STARTED > HOOK_READ_BUDGET_MS || (bytesRead > 0 && bytesRead + e.size > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
+        let prep;
+        try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { left++; continue; }
+        bytesRead += e.size;
+        const sig = conversationSignature(e);
+        if (!prep.conversation) {
+          setStateValue(state, e.folder, e.id, sig + (prep.optedOut ? ":o" : ""));
+          if (!prep.optedOut) logNotes(prep.id, prep.notes);
+          continue;
+        }
+        if (!addToBatch(batch, batchItem(e, sig, prep.conversation), HOOK_BATCH)) { left++; continue; }
+        logNotes(prep.id, prep.notes);
+      }
+    }
   }
-  if (!prep.conversation) return;
-  const res = await postBatch(config.endpoint, config.key, buildBody(prep.conversation), 5000);
-  const id = prep.id;
-  if (res.ok) {
-    let c = {};
-    try { c = JSON.parse(res.text); } catch { c = {}; }
-    const n = (v) => (typeof v === "number" ? v : "?");
-    log("info", `sent ${id}: ${prep.conversation.rows.length} rows (inserted ${n(c.inserted)}, updated ${n(c.updated)}, unchanged ${n(c.unchanged)})`);
-  } else if (res.status) {
-    log("error", `posting ${id}: HTTP ${res.status} ${oneLine(res.text, 200)}`);
-  } else {
-    log("error", `posting ${id}: ${res.error}`);
+
+  if (batch.items.length) {
+    const res = await postBatch(config.endpoint, config.key, { action: "ingest", conversations: batch.items.map((i) => i.conversation) }, 5000);
+    const marked = markResult(state, batch, res);
+    const k = batch.items.length;
+    const label = k === 1 ? batch.items[0].conversation.id : `${k} Conversations`;
+    if (marked.ok) {
+      let c = {};
+      try { c = JSON.parse(res.text); } catch { c = {}; }
+      const n = (v) => (typeof v === "number" ? v : "?");
+      log("info", `sent ${label}: ${batch.rows} rows (inserted ${n(c.inserted)}, updated ${n(c.updated)}, unchanged ${n(c.unchanged)})`);
+    } else if (marked.rejectedId) {
+      log("error", `${marked.rejectedId}: rejected by the endpoint: ${oneLine(marked.message, 200)}`);
+    } else if (res.status) {
+      log("error", `posting ${label}: HTTP ${res.status} ${oneLine(res.text, 200)}`);
+    } else {
+      log("error", `posting ${label}: ${res.error}`);
+    }
+  }
+  if (left > 0) log("info", `sweep: ${left} changed transcripts left for the next run`);
+
+  if (lock) {
+    if (d) pruneState(state, d);
+    if (state.dirty) saveState(state);
   }
 }
 

@@ -65,6 +65,12 @@ export async function startServer(mode = "ok") {
       try { body = JSON.parse(raw); } catch { body = null; }
       requests.push({ method: req.method, headers: req.headers, body, raw });
       if (mode === "hang") return;
+      if (typeof mode === "function") {
+        const a = mode(body, requests.length - 1);
+        res.writeHead(a.status, { "content-type": "application/json" });
+        res.end(JSON.stringify(a.json));
+        return;
+      }
       if (mode === "ok") {
         const rows = body && Array.isArray(body.conversations) ? body.conversations.reduce((n, c) => n + (Array.isArray(c.rows) ? c.rows.length : 0), 0) : 0;
         res.writeHead(200, { "content-type": "application/json" });
@@ -175,4 +181,72 @@ export async function runHook(t, o = {}) {
   });
   const r = await runReporter([], { env: e.env, stdin });
   return { server, e, r, transcript, cwd, log: readLog(e.env) };
+}
+
+// ---- sweep helpers
+
+// A made-up main transcript: a session-owner line (when owner), then per request one user line and one assistant line.
+// requests: [{ id, at (ISO), model?, input?, output?, copiedFrom? }]
+export function makeTranscript({ sessionId, cwd, owner = "acc-1", requests, version = "2.1.3" }) {
+  const lines = [];
+  if (owner) lines.push(JSON.stringify({ type: "session-owner", accountUuid: owner }));
+  for (const r of requests) {
+    const base = { parentUuid: null, isSidechain: false, userType: "external", cwd, sessionId, version, gitBranch: "main" };
+    lines.push(JSON.stringify({ ...base, type: "user", message: { role: "user", content: "made-up question" }, uuid: "u-" + r.id, timestamp: r.at }));
+    lines.push(JSON.stringify({
+      ...base, type: "assistant", requestId: r.id, ...(r.copiedFrom ? { requestSessionId: r.copiedFrom } : {}),
+      message: {
+        id: "msg_" + r.id, type: "message", role: "assistant", model: r.model ?? "claude-opus-5-5",
+        content: [{ type: "text", text: "made-up reply" }],
+        usage: { input_tokens: r.input ?? 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: r.output ?? 10 },
+      },
+      uuid: "a-" + r.id, timestamp: r.at,
+    }));
+  }
+  return lines.join("\n") + "\n";
+}
+
+export function setAge(file, ageMs) {
+  const when = new Date(Date.now() - ageMs);
+  fs.utimesSync(file, when, when);
+}
+
+// Writes <claudeDir>/projects/<folder>/<id>.jsonl and sets its time to ageMs ago. Returns the path.
+export function putTranscript(e, { folder = "C--work-sample-project", id, text, ageMs = 600000 }) {
+  const dir = path.join(e.claudeDir, "projects", folder);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, id + ".jsonl");
+  fs.writeFileSync(file, text);
+  setAge(file, ageMs);
+  return file;
+}
+
+export function readState(e) {
+  try { return JSON.parse(fs.readFileSync(path.join(e.claudeDir, "usage-reporter", "state.json"), "utf8")); } catch { return null; }
+}
+
+// Local server plus a temp env whose config has an install time (default: 1 day ago).
+export async function sweepEnv(t, o = {}) {
+  const server = await startServer(o.mode ?? "ok");
+  const e = makeEnv({
+    accountFile: o.accountFile === undefined ? "claude.json" : o.accountFile,
+    config: { endpoint: server.url, key: TEST_KEY, installedAt: o.installedAt ?? new Date(Date.now() - 86400000).toISOString() },
+  });
+  t.after(async () => { await server.close(); e.cleanup(); });
+  return { server, e };
+}
+
+export function runHookFor(e, { transcript, sessionId, cwd }) {
+  return runReporter([], {
+    env: e.env,
+    stdin: hookInput({
+      session_id: sessionId ?? path.basename(transcript).replace(/\.jsonl$/, ""),
+      transcript_path: transcript, cwd: cwd ?? "/work/sample-project",
+    }),
+  });
+}
+
+// Per request, the Conversation ids in its body, in order.
+export function postedIds(server) {
+  return server.requests.map((r) => ((r.body && r.body.conversations) || []).map((c) => c.id));
 }
