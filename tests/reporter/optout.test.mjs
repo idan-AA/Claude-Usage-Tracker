@@ -79,10 +79,11 @@ test("O3 sweep posts the others and nothing about the opted-out one", async (t) 
   const { server, e, cur } = await threeTranscripts(t);
   const r = await runHookFor(e, { transcript: cur, cwd: path.join(e.root, "work", "one") });
   assert.equal(r.code, 0);
-  assert.equal(server.requests.length, 1);
-  assertPost(server.requests[0]);
-  assert.deepEqual(postedIds(server)[0].sort(), ["conv-cur", "conv-other"]);
-  noLeak(server.requests[0].raw, "body");
+  // Two posts: the current Conversation alone, then the catch-up.
+  assert.equal(server.requests.length, 2);
+  for (const q of server.requests) assertPost(q);
+  assert.deepEqual(postedIds(server), [["conv-cur"], ["conv-other"]]);
+  for (const q of server.requests) noLeak(q.raw, "body");
   noLeak(readLog(e.env), "log");
   noLeak(r.stdout + r.stderr, "output");
 });
@@ -172,15 +173,16 @@ test("O9 an unreadable opt-out.json sends nothing and refuses the commands", asy
 test("O10 opt-out remove lets the Conversation be sent again", async (t) => {
   const { server, e, cur } = await threeTranscripts(t);
   await runHookFor(e, { transcript: cur, cwd: path.join(e.root, "work", "one") });
-  assert.equal(server.requests.length, 1);
+  assert.ok(!postedIds(server).flat().includes(SECRET_ID));
+  const before = server.requests.length;
   assert.match(JSON.stringify(readState(e)), /:o"/);
   let r = await runReporter(["opt-out", "remove", secretDir(e)], { env: e.env });
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /^Removed: /);
   assert.deepEqual(JSON.parse(fs.readFileSync(optOutFile(e), "utf8")).folders, []);
   await runHookFor(e, { transcript: cur, cwd: path.join(e.root, "work", "one") });
-  assert.equal(server.requests.length, 2);
-  assert.ok(postedIds(server)[1].includes(SECRET_ID));
+  assert.ok(server.requests.length > before);
+  assert.ok(postedIds(server).slice(before).flat().includes(SECRET_ID));
   r = await runReporter(["opt-out", "remove", path.join(e.root, "nowhere")], { env: e.env });
   assert.equal(r.code, 1);
   assert.match(r.stderr, /Not in the list/);

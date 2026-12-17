@@ -66,9 +66,16 @@ export async function startServer(mode = "ok") {
       requests.push({ method: req.method, headers: req.headers, body, raw });
       if (mode === "hang") return;
       if (typeof mode === "function") {
+        // The answer may say { hang: true } (never answer) or { delayMs } (answer late, unless the caller gave up).
         const a = mode(body, requests.length - 1);
-        res.writeHead(a.status, { "content-type": "application/json" });
-        res.end(JSON.stringify(a.json));
+        if (a.hang) return;
+        const send = () => { res.writeHead(a.status, { "content-type": "application/json" }); res.end(JSON.stringify(a.json)); };
+        if (a.delayMs) {
+          const timer = setTimeout(send, a.delayMs);
+          res.on("close", () => clearTimeout(timer));
+          return;
+        }
+        send();
         return;
       }
       if (mode === "ok") {

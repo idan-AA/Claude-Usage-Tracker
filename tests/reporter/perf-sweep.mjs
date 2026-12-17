@@ -178,9 +178,9 @@ try {
     const r = await hook0();
     const got = posts.slice(before);
     const left = readLog().slice(logBefore).includes("left for the next run");
-    // 50 swept Conversations plus the current one (the hook is never capped) make 51.
-    const ok = r.ms < 8000 && got.length === 1 && got[0].ids.length <= 51 && left;
-    add("F4 state lost", r.ms, "< 8000, 1 post <= 50+1", ok, `${got.length} posts, ${got[0] ? got[0].ids.length : 0} Conversations, log "left for the next run": ${left ? "yes" : "no"}`);
+    // Two posts: the current Conversation alone, then at most 50 swept Conversations.
+    const ok = r.ms < 8000 && got.length === 2 && got[0].ids.length === 1 && got[1].ids.length <= 50 && left;
+    add("F4 state lost", r.ms, "< 8000, 2 posts: current + at most 50", ok, `${got.length} posts, ${got.map((g) => g.ids.length).join("+")} Conversations, log "left for the next run": ${left ? "yes" : "no"}`);
   }
 } finally {
   await new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); });

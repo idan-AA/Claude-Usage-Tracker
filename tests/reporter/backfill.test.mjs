@@ -195,21 +195,64 @@ test("B9 a failing endpoint stops the run, keeps nothing, and a second run sends
   assert.ok(server.requests.length >= 1);
 });
 
-test("B9b a 400 naming one Conversation skips it and sends the rest on the next run", async (t) => {
+test("B9b a 400 naming one Conversation is retried without it until one is left, and the refused ones are marked", async (t) => {
   const { server, e } = await sweepEnv(t, {
     installedAt: new Date().toISOString(),
-    mode: () => ({ status: 400, json: { error: "conversations[1].rows[0].day: must be from 2025-01-01 to tomorrow" } }),
+    mode: (body) => body.conversations.length > 1
+      ? { status: 400, json: { error: "conversations[1].sessionId: must be 1 to 100 printable characters" } }
+      : { status: 200, json: { inserted: 1, updated: 0, unchanged: 0 } },
   });
   putFour(e);
   const r = await backfill(e, ymd(20 * DAY));
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /the dashboard refused one Conversation/);
-  assert.match(r.stdout, /Done\. 0 Conversations sent/);
+  assert.match(r.stdout, /Done\. 1 Conversations sent/);
+  const values = Object.values(readState(e).files).flatMap((m) => Object.values(m));
+  assert.equal(values.length, 4);
+  assert.equal(values.filter((v) => v.endsWith(":r")).length, 3);
+  assert.equal(values.filter((v) => !v.endsWith(":r")).length, 1);
+  assert.deepEqual(server.requests.map((q) => q.body.conversations.length), [4, 3, 2, 1]);
+});
+
+test("B14 a 400 naming one Conversation by id: the others are sent again at once and stored", async (t) => {
+  const { server, e } = await sweepEnv(t, {
+    installedAt: new Date().toISOString(),
+    mode: (body) => {
+      const i = body.conversations.findIndex((c) => c.id === "b1-new-b");
+      return i >= 0
+        ? { status: 400, json: { error: `conversations[${i}].sessionId: must be 1 to 100 printable characters` } }
+        : { status: 200, json: { inserted: body.conversations.length, updated: 0, unchanged: 0 } };
+    },
+  });
+  putFour(e);
+  const r = await backfill(e, ymd(20 * DAY));
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(server.requests.length, 2);
+  assert.deepEqual(postedIds(server)[1].sort(), ["b1-new-a", "b1-new-c", "b1-new-d"]);
+  assert.match(r.stdout, /Done\. 3 Conversations sent/);
   const state = readState(e);
-  const values = Object.values(state.files).flatMap((m) => Object.values(m));
-  assert.equal(values.length, 1);
-  assert.ok(values[0].endsWith(":r"));
-  assert.equal(server.requests.length, 1);
+  assert.ok(state.files[Object.keys(state.files)[0]]["b1-new-b"].endsWith(":r"));
+  assert.ok(!state.files[Object.keys(state.files)[0]]["b1-new-a"].endsWith(":r"));
+});
+
+test("B15 a batch the endpoint never answers is halved until it goes through", async (t) => {
+  const { server, e } = await sweepEnv(t, {
+    installedAt: new Date().toISOString(),
+    mode: (body) => body.conversations.length > 2
+      ? { hang: true }
+      : { status: 200, json: { inserted: body.conversations.length, updated: 0, unchanged: 0 } },
+  });
+  e.env.CLAUDE_USAGE_REPORTER_BACKFILL_TIMEOUT_MS = "1200";
+  for (let i = 0; i < 5; i++) {
+    const id = "b15-" + i;
+    putTranscript(e, { id, text: smallTranscript(e, id), ageMs: 10 * DAY });
+  }
+  const r = await backfill(e, ymd(20 * DAY));
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Done\. 5 Conversations sent/);
+  const stored = server.requests.filter((q) => q.body.conversations.length <= 2).flatMap((q) => q.body.conversations.map((c) => c.id));
+  assert.deepEqual([...new Set(stored)].sort(), ["b15-0", "b15-1", "b15-2", "b15-3", "b15-4"]);
+  assert.equal(fs.existsSync(path.join(reporterFolder(e), "state.lock")), false);
 });
 
 test("B10 requests copied into a resumed Conversation are counted once", async (t) => {

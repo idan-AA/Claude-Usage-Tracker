@@ -120,7 +120,7 @@ test("T5 a lock older than 5 minutes is stale: the sweep runs and the lock is go
   setAge(lockPath(e), 5 * MIN);
   const r = await hook(e, a);
   assert.equal(r.code, 0);
-  assert.deepEqual(postedIds(server), [["conv-a", "conv-c", "conv-b"]]);
+  assert.deepEqual(postedIds(server), [["conv-a"], ["conv-c", "conv-b"]]);
   assert.equal(fs.existsSync(lockPath(e)), false);
   assert.ok(validState(readState(e)));
   keep(e);
@@ -172,7 +172,7 @@ test("T8 a stray temp file from another run is left alone and does not stop the 
   fs.writeFileSync(stray, "half written");
   const r = await hook(e, a);
   assert.equal(r.code, 0);
-  assert.deepEqual(postedIds(server), [["conv-a", "conv-b"]]);
+  assert.deepEqual(postedIds(server), [["conv-a"], ["conv-b"]]);
   assert.equal(fs.readFileSync(stray, "utf8"), "half written");
   assert.ok(validState(readState(e)));
   keep(e);
@@ -187,7 +187,7 @@ test("T9 a run with nothing changed does not rewrite state.json", async (t) => {
   const before = fs.statSync(statePath(e)).mtimeMs;
   const r = await hook(e, a);
   assert.equal(r.code, 0);
-  assert.equal(server.requests.length, 1);
+  assert.equal(server.requests.length, 2);
   assert.equal(fs.statSync(statePath(e)).mtimeMs, before);
   keep(e);
 });

@@ -39,12 +39,24 @@ const STARTED = Date.now();
 // Limits of the catch-up (hook runs and backfill).
 const ACTIVE_MS = 120000;
 const HOOK_READ_BUDGET_MS = 4000;
+const HOOK_SWEEP_STOP_MS = 8000; // no sweep read starts later than this after the process started
+const HOOK_DEADLINE_MS = 13500; // the sweep post must end by here (the watchdog fires at 15 s)
 const HOOK_READ_MAX_BYTES = 33554432;
 const HOOK_BATCH = { conversations: 50, rows: 1000, chars: 500000 };
 const BACKFILL_BATCH = { conversations: 200, rows: 2000, chars: 900000 };
 const LOCK_STALE_MS = 90000;
-const BACKFILL_LOCK_WAIT_MS = 5000;
+const LOCK_WAIT_MS = 5000;
 const BACKFILL_POST_TIMEOUT_MS = 20000;
+const MAX_TRANSCRIPT_BYTES = 268435456; // 256 MiB: a larger transcript is never read
+
+// Test-only overrides: a positive whole number in the environment replaces the default.
+function envLimit(name, fallback) {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || !/^[1-9]\d{0,15}$/.test(raw)) return fallback;
+  return Number(raw);
+}
+const maxTranscriptBytes = () => envLimit("CLAUDE_USAGE_REPORTER_MAX_TRANSCRIPT_BYTES", MAX_TRANSCRIPT_BYTES);
+const backfillPostTimeoutMs = () => envLimit("CLAUDE_USAGE_REPORTER_BACKFILL_TIMEOUT_MS", BACKFILL_POST_TIMEOUT_MS);
 
 const USAGE = `Claude usage Reporter
 
@@ -268,7 +280,6 @@ function projectInfo(cwd) {
   if (name === null) { name = path.basename(path.resolve(cwd)); roots.push(path.resolve(cwd)); }
   return { name: cutText(cleanName(name), 200) || "root", roots };
 }
-function projectName(cwd) { return projectInfo(cwd).name; }
 
 function machineName(config) {
   const raw = config && typeof config.machine === "string" && config.machine ? config.machine : os.hostname();
@@ -351,8 +362,8 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
   return { conversation, notes };
 }
 
-function buildBody(conversation) {
-  return { action: "ingest", conversations: [conversation] };
+function buildBody(conversations) {
+  return { action: "ingest", conversations };
 }
 
 // ---------------------------------------------------------------- posting (I-6)
@@ -492,11 +503,25 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
   return { id, conversation: built.conversation, notes: built.notes, copied, optedOut: false };
 }
 
+// The entry of the current Conversation, in the shape discoverTranscripts gives, so the seams (conversationFiles,
+// conversationSignature) are used the same way for it and for swept transcripts. folder, id and key are null when the
+// transcript is not directly in a folder of projects (the Conversation id is then the one Claude Code gave).
+function currentEntry(transcriptPath, convId, st) {
+  let folder = null, id = convId, key = null;
+  const rel = path.relative(projectsDir(), transcriptPath);
+  const parts = rel.split(path.sep);
+  if (rel && !path.isAbsolute(rel) && parts.length === 2 && parts[0] !== ".." && parts[1].endsWith(".jsonl") && ID_RE.test(parts[1].slice(0, -6))) {
+    folder = parts[0]; id = parts[1].slice(0, -6); key = folder + "/" + id;
+  }
+  return { path: transcriptPath, folder, id, key, size: st.size, mtimeMs: st.mtimeMs };
+}
+
 // Reads the transcript and builds the Conversation. Throws only when the transcript cannot be read.
 function prepare({ transcriptPath, sessionId, hookCwd, config }) {
   const id = conversationId(sessionId, transcriptPath);
   if (!id) return { id: null };
-  return prepareConversation({ id, files: [{ path: transcriptPath, agent: "main" }], hookCwd, ctx: makeContext(config) });
+  const entry = currentEntry(transcriptPath, id, fs.statSync(transcriptPath));
+  return prepareConversation({ id, files: conversationFiles(entry), hookCwd, ctx: makeContext(config) });
 }
 
 // ---------------------------------------------------------------- transcripts, state and lock (I-8, I-10, I-11)
@@ -562,20 +587,35 @@ function loadState() {
 
 const sleepMs = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no sleep */ } };
 
-// Writes to a temp file, then renames over state.json (3 tries: Windows can refuse a rename while another process reads).
-// Never throws. Only called while holding the lock.
-function saveState(state) {
-  const tmp = path.join(reporterDir(), `state.json.tmp-${process.pid}`);
+// Writes text to <target>.tmp-<pid>, then renames it over target (3 tries 50 ms apart: Windows can refuse a rename while another
+// process reads the file). Throws when it cannot; the temp file is removed then.
+function writeFileAtomic(target, text, mode) {
+  const tmp = `${target}.tmp-${process.pid}`;
   try {
-    fs.mkdirSync(reporterDir(), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (mode === undefined) fs.writeFileSync(tmp, text);
+    else {
+      fs.writeFileSync(tmp, text, { mode });
+      try { fs.chmodSync(tmp, mode); } catch { /* not supported on this system */ }
+    }
     let last = null;
     for (let i = 0; i < 3; i++) {
-      try { fs.renameSync(tmp, statePath()); state.dirty = false; return true; } catch (err) { last = err; if (i < 2) sleepMs(50); }
+      try { fs.renameSync(tmp, target); return; } catch (err) { last = err; if (i < 2) sleepMs(50); }
     }
     throw last;
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ }
+    throw err;
+  }
+}
+
+// Saves the state. Never throws; a failure is logged and the next run redoes the work. Only called while holding the lock.
+function saveState(state) {
+  try {
+    writeFileAtomic(statePath(), JSON.stringify(state));
+    state.dirty = false;
+    return true;
+  } catch (err) {
     log("warn", `state not saved: ${errorLabel(err)}`);
     return false;
   }
@@ -587,7 +627,8 @@ function baselineMs(state, config) {
   return typeof state.backfillSince === "number" ? Math.min(first, state.backfillSince) : first;
 }
 
-const stripFlag = (v) => v.replace(/:[or]$/, "");
+// A state value is "<signature>" plus an optional flag: :o opted out, :r rejected, :u too large to read, :e<digits> no Account email.
+const stripFlag = (v) => v.replace(/:(?:[oru]|e\d+)$/, "");
 function stateValue(state, folder, id) {
   const m = state.files[folder];
   return m && typeof m[id] === "string" ? m[id] : undefined;
@@ -633,48 +674,70 @@ function releaseHeld() {
   heldLock = null;
   releaseLock(l);
 }
+const sleepAsync = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Waits up to ms for the lock. Returns it, or null when another run still holds it.
+async function waitForLock(ms) {
+  const until = Date.now() + ms;
+  let lock = acquireLock();
+  while (!lock && Date.now() < until) { await sleepAsync(250); lock = acquireLock(); }
+  return lock;
+}
 
 // ---------------------------------------------------------------- batches (D9, D13, D18)
 
 function newBatch() { return { items: [], counted: 0, rows: 0, chars: 40, ids: new Set() }; }
 
-// item: { key, folder, id, signature, conversation, chars, current? }. The current Conversation (first, never counted against
-// the Conversation limit) is always allowed into an empty batch. Returns false when the item does not fit.
+// item: { key, folder, id, signature, conversation, chars }. The first item always fits an empty batch. Returns false when the
+// item does not fit.
 function addToBatch(batch, item, limits) {
   const id = item.conversation.id;
   if (batch.ids.has(id)) return false;
   if (batch.items.length > 0) {
-    if (!item.current && batch.counted >= limits.conversations) return false;
+    if (batch.counted >= limits.conversations) return false;
     if (batch.rows + item.conversation.rows.length > limits.rows) return false;
     if (batch.chars + item.chars > limits.chars) return false;
   }
   batch.items.push(item);
   batch.ids.add(id);
-  if (!item.current) batch.counted++;
+  batch.counted++;
   batch.rows += item.conversation.rows.length;
   batch.chars += item.chars;
   return true;
 }
 
-// Marks the state from the endpoint's answer. 200: every item with a state key. 400 naming conversations[<i>]: only item i
-// (rejected, not retried until its transcript changes). Anything else: nothing.
-function markResult(state, batch, res) {
+// 400 messages that depend on the clock (a skewed Machine clock, or the server's date window): never permanent.
+const TIME_DEPENDENT = /must not be in the future|must be from 2025-01-01 to/;
+
+// Marks the state from the endpoint's answer. 200: every item with a state key. 400 naming conversations[<i>]: only item i, as
+// rejected (not retried until its transcript changes), unless the message depends on the clock: then nothing is marked and the
+// item is only excluded from a retry (index says which). Anything else: nothing.
+function markResult(state, items, res) {
   if (res.ok) {
-    for (const it of batch.items) if (it.folder) setStateValue(state, it.folder, it.id, it.signature);
-    return { ok: true, rejectedId: null, message: "" };
+    for (const it of items) if (it.folder) setStateValue(state, it.folder, it.id, it.signature);
+    return { ok: true, index: null, rejectedId: null, message: "" };
   }
   if (res.status === 400) {
     const m = /"error"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(res.text || "");
     let message = m ? m[1] : "";
     try { const j = JSON.parse(res.text); if (isObj(j) && typeof j.error === "string") message = j.error; } catch { /* text was cut: use the pattern */ }
     const idx = /^conversations\[(\d+)\]/.exec(message);
-    const it = idx ? batch.items[Number(idx[1])] : undefined;
+    const it = idx ? items[Number(idx[1])] : undefined;
     if (it) {
-      if (it.folder) setStateValue(state, it.folder, it.id, it.signature + ":r");
-      return { ok: false, rejectedId: it.conversation.id, message };
+      if (it.folder && !TIME_DEPENDENT.test(message)) setStateValue(state, it.folder, it.id, it.signature + ":r");
+      return { ok: false, index: Number(idx[1]), rejectedId: it.conversation.id, message };
     }
   }
-  return { ok: false, rejectedId: null, message: "" };
+  return { ok: false, index: null, rejectedId: null, message: "" };
+}
+
+// The one send path of the hook and of backfill: builds the body, posts it, marks the state, reads the counts.
+async function sendBatch(config, items, timeoutMs, state) {
+  const res = await postBatch(config.endpoint, config.key, buildBody(items.map((i) => i.conversation)), timeoutMs);
+  const marked = markResult(state, items, res);
+  let c = {};
+  if (marked.ok) { try { c = JSON.parse(res.text); } catch { c = {}; } }
+  const n = (v) => (typeof v === "number" ? v : "?");
+  return { res, marked, counts: { inserted: n(c.inserted), updated: n(c.updated), unchanged: n(c.unchanged) } };
 }
 
 function pruneState(state, d) {
@@ -720,6 +783,19 @@ async function hookRun() {
   try { await hookWork(input, config); } finally { releaseHeld(); }
 }
 
+// Logs the outcome of one post. One Conversation keeps the #3 lines (D18); several give "<k> Conversations".
+function logSend(items, sr) {
+  const label = items.length === 1 ? items[0].conversation.id : `${items.length} Conversations`;
+  const rows = items.reduce((n, i) => n + i.conversation.rows.length, 0);
+  if (sr.marked.ok) log("info", `sent ${label}: ${rows} rows (inserted ${sr.counts.inserted}, updated ${sr.counts.updated}, unchanged ${sr.counts.unchanged})`);
+  else if (sr.marked.rejectedId) log("error", `${sr.marked.rejectedId}: rejected by the endpoint: ${oneLine(sr.marked.message, 200)}`);
+  else if (sr.res.status) log("error", `posting ${label}: HTTP ${sr.res.status} ${oneLine(sr.res.text, 200)}`);
+  else log("error", `posting ${label}: ${sr.res.error}`);
+}
+
+// A current post that got no answer, or one that says the endpoint will not take reports from here, makes the sweep pointless.
+const endpointRefused = (res) => res.status === 0 || [401, 403, 404, 405, 413].includes(res.status) || res.status >= 500;
+
 async function hookWork(input, config) {
   const ctx = makeContext(config);
   if (!ctx.optOut.ok) { log("warn", "skipped: opt-out.json is not readable; nothing sent until it is fixed or deleted"); return; }
@@ -727,47 +803,49 @@ async function hookWork(input, config) {
   heldLock = lock;
   const state = loadState();
   if (!lock) log("info", "sweep skipped: another Reporter run is busy");
-  const batch = newBatch();
 
-  // The current Conversation goes first. It has a state key only when its transcript sits directly in a folder of projects.
+  // 1. The current Conversation, posted alone first. It has a state key only when its transcript sits directly in a folder of
+  // projects.
   const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
   const curId = conversationId(input.session_id, transcriptPath);
   let curKey = null;
+  let curRes = null;
   if (!curId) log("warn", "skipped: no valid Conversation id");
   else {
-    let cur = null;
-    if (transcriptPath) {
-      const rel = path.relative(projectsDir(), transcriptPath);
-      const parts = rel.split(path.sep);
-      if (rel && !path.isAbsolute(rel) && parts.length === 2 && parts[0] !== ".." && parts[1].endsWith(".jsonl") && ID_RE.test(parts[1].slice(0, -6))) {
-        cur = { folder: parts[0], id: parts[1].slice(0, -6), key: parts[0] + "/" + parts[1].slice(0, -6) };
-        curKey = cur.key;
-      }
-    }
     let st = null;
     try { st = fs.statSync(transcriptPath); } catch { log("warn", "skipped: transcript not readable"); }
     if (st) {
-      const sig = conversationSignature({ size: st.size, mtimeMs: st.mtimeMs });
-      if (!(cur && isUpToDate(state, cur.folder, cur.id, sig))) {
+      const entry = currentEntry(transcriptPath, curId, st);
+      curKey = entry.key;
+      const sig = conversationSignature(entry);
+      if (!(entry.folder && isUpToDate(state, entry.folder, entry.id, sig))) {
         let prep = null;
         try {
-          prep = prepareConversation({ id: curId, files: [{ path: transcriptPath, agent: "main" }], hookCwd: input.cwd, ctx });
+          prep = prepareConversation({ id: curId, files: conversationFiles(entry), hookCwd: input.cwd, ctx });
         } catch { log("warn", "skipped: transcript not readable"); }
         if (prep) {
           if (!prep.optedOut) logNotes(prep.id, prep.notes);
-          if (!prep.conversation) { if (cur) setStateValue(state, cur.folder, cur.id, sig + (prep.optedOut ? ":o" : "")); }
-          else addToBatch(batch, batchItem(cur || { key: null, folder: null, id: curId }, sig, prep.conversation, { current: true }), HOOK_BATCH);
+          if (!prep.conversation) { if (entry.folder) setStateValue(state, entry.folder, entry.id, sig + (prep.optedOut ? ":o" : "")); }
+          else {
+            const items = [batchItem(entry, sig, prep.conversation)];
+            const sr = await sendBatch(config, items, 5000, state);
+            logSend(items, sr);
+            curRes = sr.res;
+          }
         }
       }
     }
   }
 
-  // Sweep: other main transcripts that changed since they were last reported. Only while holding the lock.
-  let d = null, left = 0;
-  if (lock) {
+  // 2. Sweep: other main transcripts that changed since they were last reported. Only while holding the lock, and not after a
+  // current post the endpoint did not accept (the backlog would be read for nothing, on every turn, while offline).
+  let d = null, left = 0, tooLarge = 0;
+  if (lock && curRes && endpointRefused(curRes)) log("info", "sweep skipped: the endpoint did not accept the last report");
+  else if (lock) {
     d = discoverTranscripts(projectsDir());
     if (!d.ok) log("warn", `sweep skipped: projects folder not readable (${d.code})`);
     else {
+      const sweepStart = Date.now();
       const base = baselineMs(state, config);
       const quietBefore = Date.now() - ACTIVE_MS;
       const cands = [];
@@ -780,9 +858,14 @@ async function hookWork(input, config) {
         cands.push(e);
       }
       cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      const batch = newBatch();
+      if (curId) batch.ids.add(curId); // the current Conversation was just sent: another folder's file with its id waits
+      const maxBytes = maxTranscriptBytes();
       let bytesRead = 0;
       for (const e of cands) {
-        if (Date.now() - STARTED > HOOK_READ_BUDGET_MS || (bytesRead > 0 && bytesRead + e.size > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
+        if (e.size > maxBytes) { setStateValue(state, e.folder, e.id, conversationSignature(e) + ":u"); tooLarge++; continue; }
+        if (Date.now() - sweepStart > HOOK_READ_BUDGET_MS || Date.now() - STARTED > HOOK_SWEEP_STOP_MS
+          || (bytesRead > 0 && bytesRead + e.size > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
         let prep;
         try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { left++; continue; }
         bytesRead += e.size;
@@ -795,28 +878,25 @@ async function hookWork(input, config) {
         if (!addToBatch(batch, batchItem(e, sig, prep.conversation), HOOK_BATCH)) { left++; continue; }
         logNotes(prep.id, prep.notes);
       }
-    }
-  }
 
-  if (batch.items.length) {
-    const res = await postBatch(config.endpoint, config.key, { action: "ingest", conversations: batch.items.map((i) => i.conversation) }, 5000);
-    const marked = markResult(state, batch, res);
-    const k = batch.items.length;
-    const label = k === 1 ? batch.items[0].conversation.id : `${k} Conversations`;
-    if (marked.ok) {
-      let c = {};
-      try { c = JSON.parse(res.text); } catch { c = {}; }
-      const n = (v) => (typeof v === "number" ? v : "?");
-      log("info", `sent ${label}: ${batch.rows} rows (inserted ${n(c.inserted)}, updated ${n(c.updated)}, unchanged ${n(c.unchanged)})`);
-    } else if (marked.rejectedId) {
-      log("error", `${marked.rejectedId}: rejected by the endpoint: ${oneLine(marked.message, 200)}`);
-    } else if (res.status) {
-      log("error", `posting ${label}: HTTP ${res.status} ${oneLine(res.text, 200)}`);
-    } else {
-      log("error", `posting ${label}: ${res.error}`);
+      // The sweep post, and once more without a Conversation the endpoint named. Each only while the deadline allows.
+      let items = batch.items;
+      let unsent = false;
+      for (let attempt = 0; attempt < 2 && items.length; attempt++) {
+        const remaining = HOOK_DEADLINE_MS - (Date.now() - STARTED);
+        if (remaining < 1000) { unsent = true; break; }
+        const sr = await sendBatch(config, items, Math.min(5000, remaining), state);
+        logSend(items, sr);
+        if (sr.marked.ok) { items = []; break; }
+        if (sr.marked.index === null) { items = []; break; } // any other failure: nothing marked, the next run tries again
+        items = items.filter((_, i) => i !== sr.marked.index);
+        unsent = true;
+      }
+      if (unsent) left += items.length;
     }
   }
   if (left > 0) log("info", `sweep: ${left} changed transcripts left for the next run`);
+  if (tooLarge > 0) log("info", `sweep: ${tooLarge} transcripts too large to read are skipped`);
 
   if (lock) {
     if (d) pruneState(state, d);
@@ -856,12 +936,12 @@ async function dryRun(values) {
   if (!prep.id) { process.stderr.write("No valid Conversation id (give --session-id).\n"); return 1; }
   if (prep.optedOut) {
     process.stderr.write("This Conversation ran in a folder that is left out; nothing would be sent.\n");
-    process.stdout.write(JSON.stringify({ action: "ingest", conversations: [] }, null, 2) + "\n");
+    process.stdout.write(JSON.stringify(buildBody([]), null, 2) + "\n");
     return 0;
   }
   if (prep.copied > 0) process.stderr.write(`${prep.copied} requests were copied from an earlier Conversation and are counted there.\n`);
   for (const n of prep.notes) process.stderr.write((n === NO_EMAIL ? "No Account email found (is Claude Code signed in?), nothing would be sent." : n) + "\n");
-  const body = prep.conversation ? buildBody(prep.conversation) : { action: "ingest", conversations: [] };
+  const body = buildBody(prep.conversation ? [prep.conversation] : []);
   process.stdout.write(JSON.stringify(body, null, 2) + "\n");
   return 0;
 }
@@ -917,7 +997,7 @@ async function runInstall(values) {
 
   // 3. Check the key with an empty batch.
   if (!values["no-check"]) {
-    const res = await postBatch(endpoint, key, { action: "ingest", conversations: [] }, 5000);
+    const res = await postBatch(endpoint, key, buildBody([]), 5000);
     if (res.status === 200) say("Reporter key accepted.");
     else if (res.status === 401 || res.status === 403) return fail(`The endpoint refused this Reporter key (HTTP ${res.status}). Nothing was changed.`);
     else if (res.status) say(`Warning: The key check got HTTP ${res.status}; installing anyway.`);
@@ -994,8 +1074,6 @@ function parseSince(since) {
   return ms;
 }
 
-const sleepAsync = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // Sends (or with dryRun only prints) every Conversation whose transcript changed on or after `since`, in batches. Talks to the
 // person directly and never writes the log. Returns the exit code. A dry run needs no config, takes no lock and writes nothing.
 async function runBackfill({ since, sinceMs, dryRun }) {
@@ -1008,9 +1086,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
   const config = loadConfig();
   if (!dryRun && !usableConfig(config)) { err(`No usable config at ${configPath()}. Run install first.`); return 1; }
   if (!dryRun) {
-    const until = Date.now() + BACKFILL_LOCK_WAIT_MS;
-    let lock = acquireLock();
-    while (!lock && Date.now() < until) { await sleepAsync(250); lock = acquireLock(); }
+    const lock = await waitForLock(LOCK_WAIT_MS);
     if (!lock) { err("Another Reporter run is busy. Try again in a minute."); return 1; }
     heldLock = lock;
   }
@@ -1037,46 +1113,70 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     say(`Found ${cands.length} transcripts to report (changed on or after ${since}); ${upToDate} already reported; ${active} in use right now (the hooks report those).`);
 
     let batch = newBatch();
-    let k = 0, sent = 0, nothing = 0, leftOut = 0, unreadable = 0, withNotes = 0;
+    let k = 0, okBatches = 0, sent = 0, nothing = 0, leftOut = 0, unreadable = 0, withNotes = 0;
     let saveFailed = false;
     const save = () => { if (!dryRun && state.dirty && !saveState(state)) saveFailed = true; };
 
-    // Sends the open batch. Returns false when the run must stop.
+    // Posts items. A 400 naming one Conversation: it is marked (or, when the message depends on the clock, only left out), and
+    // the rest is posted again at once. No HTTP answer in time (or a body too large): the items are split in two and each half
+    // is posted, down to one Conversation. Returns false when the run must stop.
+    const sendPart = async (items) => {
+      while (items.length) {
+        k++;
+        const n = items.length;
+        const rows = items.reduce((r, i) => r + i.conversation.rows.length, 0);
+        const sr = await sendBatch(config, items, backfillPostTimeoutMs(), state);
+        save();
+        touchLock();
+        if (sr.marked.ok) {
+          out(`Batch ${k}: ${n} Conversations, ${rows} rows sent (inserted ${sr.counts.inserted}, updated ${sr.counts.updated}, unchanged ${sr.counts.unchanged}).`);
+          sent += n;
+          okBatches++;
+          return true;
+        }
+        if (sr.marked.index !== null) {
+          out(`Batch ${k}: the dashboard refused one Conversation (${oneLine(sr.marked.message, 200)}); the others are sent again now.`);
+          items = items.filter((_, i) => i !== sr.marked.index);
+          continue;
+        }
+        const noAnswer = !sr.res.status && (/^timed out/.test(sr.res.error) || sr.res.error === "body too large");
+        if (noAnswer && n > 1) {
+          const mid = Math.ceil(n / 2);
+          if (!(await sendPart(items.slice(0, mid)))) return false;
+          return sendPart(items.slice(mid));
+        }
+        err(`Batch ${k} failed: ${sr.res.status ? `HTTP ${sr.res.status} ${oneLine(sr.res.text, 200)}` : oneLine(sr.res.error, 200)}. Nothing more was sent; run backfill again to continue.`);
+        return false;
+      }
+      return true;
+    };
+
+    // Sends the open batch (or with dryRun prints it). Returns false when the run must stop.
     const flush = async () => {
       if (!batch.items.length) return true;
-      k++;
-      const n = batch.items.length;
       if (dryRun) {
-        out(JSON.stringify({ action: "ingest", conversations: batch.items.map((i) => i.conversation) }));
-        err(`Batch ${k}: ${n} Conversations, ${batch.rows} rows (dry run, not sent).`);
-        sent += n;
+        k++;
+        out(JSON.stringify(buildBody(batch.items.map((i) => i.conversation))));
+        err(`Batch ${k}: ${batch.items.length} Conversations, ${batch.rows} rows (dry run, not sent).`);
+        sent += batch.items.length;
+        okBatches++;
         return true;
       }
-      const res = await postBatch(config.endpoint, config.key, { action: "ingest", conversations: batch.items.map((i) => i.conversation) }, BACKFILL_POST_TIMEOUT_MS);
-      const marked = markResult(state, batch, res);
-      save();
-      touchLock();
-      if (marked.ok) {
-        let c = {};
-        try { c = JSON.parse(res.text); } catch { c = {}; }
-        const num = (v) => (typeof v === "number" ? v : "?");
-        out(`Batch ${k}: ${n} Conversations, ${batch.rows} rows sent (inserted ${num(c.inserted)}, updated ${num(c.updated)}, unchanged ${num(c.unchanged)}).`);
-        sent += n;
-        return true;
-      }
-      if (marked.rejectedId) {
-        out(`Batch ${k}: the dashboard refused one Conversation (${oneLine(marked.message, 200)}); the others will be sent by the next run.`);
-        return true;
-      }
-      err(`Batch ${k} failed: ${res.status ? `HTTP ${res.status} ${oneLine(res.text, 200)}` : oneLine(res.error, 200)}. Nothing more was sent; run backfill again to continue.`);
-      return false;
+      return sendPart(batch.items);
     };
 
     let stopped = false;
+    const maxBytes = maxTranscriptBytes();
     for (const e of cands) {
+      const sig = conversationSignature(e);
+      if (e.size > maxBytes) {
+        unreadable++;
+        if (!dryRun) setStateValue(state, e.folder, e.id, sig + ":u");
+        touchLock();
+        continue;
+      }
       let prep;
       try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { unreadable++; touchLock(); continue; }
-      const sig = conversationSignature(e);
       if (prep.notes.some((n) => n !== NO_EMAIL)) withNotes++;
       if (!prep.conversation) {
         if (prep.optedOut) leftOut++; else nothing++;
@@ -1098,7 +1198,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     if (!dryRun) { pruneState(state, d); save(); }
     if (saveFailed) err("Warning: the progress could not be saved; a later run will redo some of this work.");
     if (withNotes > 0) say(`${withNotes} Conversations had requests left out (dates out of range or Account not known); run --dry-run --transcript on one to see why.`);
-    say(`Done. ${sent} Conversations ${dryRun ? "would be sent" : "sent"} in ${k} batches; ${nothing} had nothing to send; ${leftOut} skipped (folders left out); ${active} in use right now; ${unreadable} could not be read.`);
+    say(`Done. ${sent} Conversations ${dryRun ? "would be sent" : "sent"} in ${okBatches} batches; ${nothing} had nothing to send; ${leftOut} skipped (folders left out); ${active} in use right now; ${unreadable} could not be read.`);
     return 0;
   } finally {
     releaseHeld();
@@ -1108,16 +1208,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
 // ---------------------------------------------------------------- opt-out commands (D3, I-14)
 
 function writeOptOut(folders) {
-  fs.mkdirSync(reporterDir(), { recursive: true });
-  const tmp = path.join(reporterDir(), `opt-out.json.tmp-${process.pid}`);
-  fs.writeFileSync(tmp, JSON.stringify({ folders }, null, 2) + "\n", { mode: 0o600 });
-  try { fs.chmodSync(tmp, 0o600); } catch { /* not supported on this system */ }
-  let last = null;
-  for (let i = 0; i < 3; i++) {
-    try { fs.renameSync(tmp, optOutPath()); return; } catch (e) { last = e; if (i < 2) sleepMs(50); }
-  }
-  try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ }
-  throw last;
+  writeFileAtomic(optOutPath(), JSON.stringify({ folders }, null, 2) + "\n", 0o600);
 }
 
 // opt-out add <folder> | remove <folder> | list. Talks to the person, never to the log, needs no config. Returns the exit code.
@@ -1144,9 +1235,7 @@ async function runOptOut(sub, folderArg) {
   // remove
   const removed = cur.folders.filter((f) => normFolder(f) === wanted);
   if (!removed.length) return fail(`Not in the list: ${folderArg}`);
-  const until = Date.now() + BACKFILL_LOCK_WAIT_MS;
-  let lock = acquireLock();
-  while (!lock && Date.now() < until) { await sleepAsync(250); lock = acquireLock(); }
+  const lock = await waitForLock(LOCK_WAIT_MS);
   if (!lock) return fail("Another Reporter run is busy. Try again in a minute.");
   heldLock = lock;
   try {
