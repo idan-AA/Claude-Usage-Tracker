@@ -1,8 +1,8 @@
 # Autopilot state (ticket #4)
-Cycle: 1 (ticket #4 "The Reporter catches up and backfills")   Phase: PR
+Cycle: 1 (ticket #4 "The Reporter catches up and backfills")   Phase: DONE (PR open; NEXT skipped by the session manager)
 Branch: autopilot/ticket-4-catch-up   Base: autopilot/ticket-3-reporter (PR #24, at 7cebfa5)
 Worktree: C:/Users/Idan Malka/Desktop/Netlify/.claude/worktrees/ticket-4
-PRs: (opening)
+PRs: ticket 4 https://github.com/idan-AA/Claude-Usage-Tracker/pull/33 (open, base autopilot/ticket-3-reporter)
 Review rounds this cycle: 3 (round 1 CHANGES NEEDED + matt-pocock:code-review Standards and Spec; round 2 CHANGES NEEDED; round 3 PASS)
 
 ## Wave ledger (current cycle)
@@ -36,6 +36,7 @@ G10 final `node tests/reporter/perf-sweep.mjs` (5,000 made-up transcripts, 50 fo
 G12 (dry-run backfill on a temp copy of 3 real folders with cross-file duplicates, counts only, copy deleted; run before the review fixes, which did not change counting): 19 transcripts, 277 request id occurrences, 243 distinct ids, 31 ids in 2+ files; output 17 Conversations, 243 requests (exactly the distinct count), 0 path leaks, exit 0.
 
 ## Log (newest first)
+2026-12-17 | PR | Opened https://github.com/idan-AA/Claude-Usage-Tracker/pull/33 (stacked on #24). NEXT step skipped as instructed.
 2026-12-17 | PR | Final gates: G1 137 pass, G2, G3 deno exit 0, G4, G5, G6 (15 planned files), G10 above. Pushing and opening the PR.
 2026-12-17 | REVIEW | Round 3 PASS (mutation runs confirm A10, A11). Round 2 found :e stamp churn on ~/.claude.json mtime; fixed by D28 (0cf9fad).
 2026-12-17 | CORRECT | Round 1 findings + code-review (Standards 16 smells, Spec 7) turned into Correction round 1 (D20 to D27); fix waves A (a020219) and B (334860c).
