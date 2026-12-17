@@ -749,8 +749,9 @@ function setupBanner() {
   const sv = state.server;
   if (!isAdmin() || !sv) return "";
   if (sv.version < NEED_VERSION) return "The Supabase function is older than this page, so Reconnect and Insights are switched off. Redeploy supabase/functions/claude-usage, then reload.";
+  if (!(sv.version >= 5)) return "The Supabase function is older than this page, so Conversation reports are not shown in Insights. Redeploy supabase/functions/claude-usage, then reload.";
   const st = sv.setup || {};
-  if (st.reconnect === false || st.history === false || st.report === false || st.personal === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
+  if (st.reconnect === false || st.history === false || st.report === false || st.personal === false || st.conversations === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
   return "";
 }
 function errorHtml(a) {
@@ -1445,6 +1446,52 @@ function heatHtml(c) {
   return detSec("heat", "When the team uses it", "Weekly-limit points by weekday and hour, in " + esc(INS.data.tz) + ". Darker means more.", h + "</div>");
 }
 
+/* Conversations: "Where can usage be cut?" */
+function fmtTok(n) {
+  n = Number(n) || 0;
+  if (n < 1e3) return String(n);
+  if (n < 1e6) return r1(n / 1e3) + "K";
+  if (n < 1e9) return r1(n / 1e6) + "M";
+  return r1(n / 1e9) + "B";
+}
+function shortModel(m) { return String(m == null ? "" : m).replace(/^claude-/, "").replace(/-\d{8}$/, ""); }
+function convHtml(d) {
+  const C = d.conversations;
+  const head = '<div class="ins-sec"><h3>Where can usage be cut?</h3>';
+  if (C === undefined || C === null) {
+    if (!isAdmin()) return "";
+    return head + '<p class="note" style="margin:0">' + (C === undefined
+      ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to see which Conversations used the most."
+      : "The database is missing the Conversation tables: run supabase/migrations/202612030001_schema.sql again (safe to re-run).") + "</p></div>";
+  }
+  const accs = insAccounts(d);
+  const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
+  const rows = (C.top || []).filter((r) => keep(r.a));
+  const total = sum((C.counts || []).filter((x) => keep(x.a)), (x) => x.n);
+  if (!C.any) return head + '<p class="empty-note" style="margin:0">No Machine has sent Conversation reports yet.</p></div>';
+  if (!rows.length) return head + '<p class="empty-note" style="margin:0">No Conversation reports in this range' + (INS.filter ? " for this selection" : "") + ".</p></div>";
+  const num = (n) => '<td class="r" data-tip="' + esc(Number(n || 0).toLocaleString()) + '">' + esc(fmtTok(n)) + "</td>";
+  const body = rows.slice(0, 20).map((r) => {
+    let who;
+    if (r.a) {
+      const nm = (accs.get(r.a) || {}).name || r.an || "Unnamed";
+      who = '<button class="acct-link" type="button" data-ins-acct="' + esc(r.a) + '">' + esc(nm) + "</button>" + (r.p ? '<div class="gone">Personal</div>' : "");
+    } else {
+      who = "Not connected" + (r.e ? '<div class="gone">' + esc(r.e) + "</div>" : "");
+    }
+    const ms = r.ms || [];
+    return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
+      "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
+      '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
+      "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" +
+      num(r.req) + num(r.in) + num(r.cw) + num(r.cr) + num(r.out) + num(r.tot) + num(r.ctx) + "</tr>";
+  }).join("");
+  return head + '<div class="sub">Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.</div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
+    '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th><th class="r">Total</th><th class="r">Largest context</th></tr></thead><tbody>' +
+    body + "</tbody></table></div>" + (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "") + "</div>";
+}
+
 function accountsHtml(c) {
   const max = Math.max(1, ...c.rows.map((r) => r.t.w));
   const total = Math.max(1e-9, c.W);
@@ -1561,14 +1608,15 @@ function renderIns() {
   sel.value = INS.filter;
   if (!d.report.snapshots) {
     $("insBody").innerHTML = '<div class="ins-sec"><p class="empty-note">No history in this range yet. ' + (d.report.first_at ? "Tracking started " + esc(fmtWhen(d.report.first_at)) + "." :
-      "Tracking starts once the database script has run and the function is deployed; a check runs every 5 minutes.") + "</p></div>";
+      "Tracking starts once the database script has run and the function is deployed; a check runs every 5 minutes.") + "</p></div>" +
+      (d.conversations && d.conversations.top && d.conversations.top.length ? convHtml(d) : "");
     return;
   }
   const c = computeIns(d);
   const stale = isAdmin() && (!(d.report.v >= 3) || !(d.version >= 4))
     ? '<div class="ins-sec"><p class="note" style="margin:0">' + (!(d.version >= 4) ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage" : "The database report is older than this page: run supabase/migrations/202612030001_schema.sql again") +
       " to get correct product figures, the Fable share and limits hit this week.</p></div>" : "";
-  $("insBody").innerHTML = stale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c) + "</div>" + tilesHtml(c) + accountsHtml(c) +
+  $("insBody").innerHTML = stale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c) + "</div>" + tilesHtml(c) + accountsHtml(c) + convHtml(d) +
     '<h3 class="det-head">More detail</h3>' +
     detSec("figures", "More figures", "", moreTilesHtml(c)) + dailyHtml(c) + heatHtml(c) + modelsHtml(c) + productsHtml(c) + otherLimitsHtml(c) + weeksHtml(c) + eventsHtml(c) +
     '<p class="note">Checked every 5 minutes. Usage counts when a limit\'s % goes up between checks, so weekly figures are exact' + (c.has5h ? " and 5-hour ones close" : "") + ". Times are in " + esc(d.tz) + ".</p>";
