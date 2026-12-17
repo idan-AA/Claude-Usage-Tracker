@@ -1893,7 +1893,7 @@ function convAgentHtml(C, keep, accs) {
 }
 /* Findings about Conversations for "What the data says" (ticket #9). Pure: report data in, plain data out.
    Shares are whole percents of Weighted tokens, rounded before they are compared with their minimum. */
-const FIND = { MIN_CONVS: 5, PROJECT_PCT: 25, PROJECT_MIN: 2, PRICEY_PCT: 50, PRICEY_FAMS: ["fable", "opus"], SUB_PCT: 25, BIG_MIN: 3, COVERED_PCT: 50, FULL: 0.95, MORE_NAMES: 3, MORE_PCT: 10 };
+const FIND = { MIN_CONVS: 5, PROJECT_PCT: 25, PROJECT_MIN: 2, PRICEY_PCT: 50, PRICEY_FAMS: ["fable", "opus"], SUB_PCT: 25, BIG_MIN: 3, COVERED_PCT: 50, FULL: 0.95, MORE_NAMES: 3, MORE_PCT: 10, BIG_CTX: 150000 };
 /* the page's own "Partial picture" rule */
 function convPartial(x) { return !!x && Number(x.w) > 0 && Number(x.wc) < FIND.FULL * Number(x.w); }
 /* keep(a) says whether an Account id is in view; rows with no Account never count */
@@ -1930,7 +1930,7 @@ function convFindings(C, keep) {
     if (whole > 0) { const pct = Math.round(T.sub.wt / whole * 100); if (pct >= FIND.SUB_PCT) out.push({ kind: "sub", pct }); }
   }
   const big = sum((C.bigc || []).filter((x) => x && inOk(x.a)), (x) => x.n);
-  if (big >= FIND.BIG_MIN) out.push({ kind: "big", n: big, of, mark: Number(C.big_ctx) || 150000 });
+  if (big >= FIND.BIG_MIN) out.push({ kind: "big", n: big, of, mark: Number(C.big_ctx) || FIND.BIG_CTX });
   return { state: "ok", findings: out, left_out: left };
 }
 /* an Account's largest Projects for its "needs more" line: [] unless it has reports and full coverage */
@@ -2008,7 +2008,7 @@ function convHtml(d) {
   if (src.hidden_names === true || C.hidden_names === true) note += '<p class="note">Project and Machine names are hidden on view-only links.</p>';
   if (F) {
     const lab = (F.kind === "pr" || F.kind === "mc") && (src.hidden_names === true || C.hidden_names === true) ? "<b>" + esc(F.label) + "</b>" : F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
-    note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + "The Top Conversations CSV export follows this too. " + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
+    note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + (F.state === "ok" ? "The Top Conversations CSV export follows this too. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
   }
   if (W) {
     const partial = (C.cov || []).filter((x) => x && keep(x.a) && Number(x.w) > 0 && Number(x.wc) < 0.95 * Number(x.w)).length;
@@ -2342,17 +2342,19 @@ function convCsv(kind, C, keep, who, acct) {
   const base = (x) => ({ requests: n(x.req), input_tokens: n(x.in), cache_write_tokens: n(x.cw), cache_read_tokens: n(x.cr), output_tokens: n(x.out), total_tokens: n(x.tot), weighted_tokens_estimate: n(x.wt), estimated_points: n(x.ep) });
   const TOK = ["requests", "input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens", "total_tokens"];
   if (kind === "conv") {
-    const seen = new Set(), list = [], mark = Number(C.big_ctx) || 150000;
+    const seen = new Set(), list = [], mark = Number(C.big_ctx) || FIND.BIG_CTX, mail = new Map();
     (C.top || []).concat(C.big || []).forEach((r) => {
       if (!r || !keep(r.a || null)) return;
       const k = r.c + "|" + (r.a || "");
       if (!seen.has(k)) { seen.add(k); list.push(r); }
+      /* an Account's rows share the email that matched it; large-context rows carry it only for the owner key */
+      if (r.e && r.a && !mail.has(r.a)) mail.set(r.a, r.e);
     });
     list.sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0) || cmp(String(x.start), String(y.start)) || cmp(String(x.c), String(y.c)));
     const cols = ["conversation_id", "project", "machine", "account", "team"].concat(who.admin ? ["email"] : [], who.owner ? ["personal"] : [],
       ["models", "started", "ended", "minutes"], TOK, ["largest_context", "large_context", "sub_agent_requests", "sub_agent_tokens", "sub_agent_weighted_tokens_estimate", "weighted_tokens_estimate", "estimated_points", "tool_calls", "tool_errors"]);
     return { name: "conversations-top", cols, rows: list.map((r) => Object.assign(base(r), acct(r.a || null), {
-      conversation_id: r.c, project: r.pr, machine: r.mc, email: r.e || "", personal: !!r.p, models: (r.ms || []).join("; "), started: r.start, ended: r.end, minutes: n(r.mins),
+      conversation_id: r.c, project: r.pr, machine: r.mc, email: r.e || (r.a && mail.get(r.a)) || "", personal: !!r.p, models: (r.ms || []).join("; "), started: r.start, ended: r.end, minutes: n(r.mins),
       largest_context: n(r.ctx), large_context: (Number(r.ctx) || 0) >= mark, sub_agent_requests: n(r.sreq), sub_agent_tokens: n(r.stot), sub_agent_weighted_tokens_estimate: n(r.swt),
       tool_calls: n(r.tools), tool_errors: n(r.terr) })) };
   }
@@ -2390,11 +2392,13 @@ $("insExport").onchange = () => {
     const accs = insAccounts(INS.data);
     const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
     const F = INS.conv;
-    const src = kind === "conv" && F && F.state === "ok" && F.forData === INS.data && F.data && F.data.conversations ? F.data.conversations : INS.data.conversations;
+    const narrowed = kind === "conv" && !!F && F.forData === INS.data;
+    if (narrowed && F.state !== "ok") { toast(F.state === "loading" ? "The table is still narrowing. Export again once it has loaded." : "The table could not be narrowed, so this export would not match it. Press Show all, then export again."); return; }
+    const src = narrowed && F.data && F.data.conversations ? F.data.conversations : INS.data.conversations;
     const acct = (a) => a ? { account: (accs.get(a) || {}).name || "Unnamed", team: (accs.get(a) || {}).team || "" } : { account: "Not connected", team: "" };
     const out = convCsv(kind, src, keep, { admin: isAdmin(), owner: isOwner() }, acct);
     if (!out) { toast("This report has no Conversation part yet, so there is nothing to export."); return; }
-    if (!out.rows.length) { toast("No Conversation reports in this range" + (INS.filter || (kind === "conv" && F) ? " for this selection" : "") + "."); return; }
+    if (!out.rows.length) { toast("No Conversation reports in this range" + (INS.filter || narrowed ? " for this selection" : "") + "."); return; }
     csvDownload(out.name, out.cols, out.rows);
     return;
   }

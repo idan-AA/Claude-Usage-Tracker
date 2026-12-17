@@ -1,8 +1,8 @@
 # Autopilot state (ticket #9 only)
-Cycle: 1   Phase: REVIEW
+Cycle: 1   Phase: CORRECT
 Branch: autopilot/ticket-9-findings-csv   Base: autopilot/join-all-11 (fdb005a, PR #36)
 PRs: none yet
-Review rounds this cycle: 0
+Review rounds this cycle: 1 (opus-reviewer PASS with 2 should-fix; code-review Standards and Spec run)
 
 ## Wave ledger (current cycle)
 | Wave | Slice | Files owned | Builder | Status | Result |
@@ -12,6 +12,8 @@ Review rounds this cycle: 0
 | 2 | 2.1 CSVs, csvCell, lock() | netlify-deploy/index.html | sonnet-builder | DONE | cases 14, 15 match; wave 1 output identical; old exports unchanged except formula-leading text |
 
 ## Log (newest first)
+2026-12-17 | CORRECT | Manager fixed (small): CSV note and export only follow a narrowing once loaded (toast while loading or failed); admin email filled for large-context-only rows from the same Account; FIND.BIG_CTX constant; README wording (at or above, 2 Projects, left-out line, tab/CR, loaded). Browser re-check owner, admin, viewer, viewer hidden, 1280 and 390, G7 v2 identical, no console messages
+2026-12-17 | REVIEW | opus-reviewer PASS (2 should-fix, 2 nits). matt-pocock:code-review: Standards (README mismatches, 150000 literal, smells), Spec (links include partial Accounts, D6/D8/D11 departures, same 2 should-fix)
 2026-12-17 | BUILD | Wave 2 checked by manager (diff read, node --check OK); committed. Phase REVIEW
 2026-12-17 | BUILD | Wave 1 checked by manager (diff read, node --check OK, harness re-run: all match); committed
 2026-12-17 | BUILD | Wave 1 dispatched (1.1 and 1.2 in parallel)
