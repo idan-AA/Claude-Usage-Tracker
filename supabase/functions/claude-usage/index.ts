@@ -364,52 +364,78 @@ async function codexUsage(acc: any) {
 // model (weekly points used by a model that has its own cap, e.g. Fable), extra (paid extra usage credits),
 // spend (usage credits in dollars, used_usd) or other (model or app limits).
 // Precise percents are used when the provider gives them, so point totals are not rounded on every check.
+// The same rows feed the account cards (claudeCard): this is the only code that reads a Claude usage response.
 // When nothing changed since the last row, a new row is only written every IDLE_SNAPSHOT_MS, to save space.
 const SNAPSHOT_MS = 4 * 60_000;
 const IDLE_SNAPSHOT_MS = 30 * 60_000;
 const RAW_EVERY_MS = 60 * 60_000;
 const isNum = (n: unknown): n is number => typeof n === "number" && isFinite(n);
 const humanize = (k: string) => { const s = k.replace(/_/g, " ").trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
-function meterRows(usage: any) {
-  const out: Record<string, unknown>[] = [];
+export type LimitRow = {
+  key: string;
+  label: string;
+  kind: "session" | "weekly" | "other" | "extra";
+  percent: number | null;
+  resets_at: string | null;
+  blocks: boolean;
+  no_session: boolean;
+  not_in_use: boolean;
+  critical: boolean;
+  used_credits?: number;
+  monthly_limit?: number;
+};
+export type Availability = { percent: number | null; blocked: boolean; until: string | null };
+export type ProductShare = { key: string; label: string; percent: number };
+export type ClaudeCard = { limits: LimitRow[]; availability: Availability; session_resets_at: string | null; product_shares: ProductShare[] };
+type ClaudeRow = {
+  key: string; label: string; kind: string; percent: number | null; resets_at: string | null; facts: Record<string, unknown>;
+  blocks: boolean; no_session: boolean; not_in_use: boolean; critical: boolean; card_only: boolean;
+};
+function claudeRows(usage: any): ClaudeRow[] {
+  const out: ClaudeRow[] = [];
   if (!usage || typeof usage !== "object") return out;
-  if (Array.isArray(usage.codex_windows)) {
-    for (const w of usage.codex_windows) {
-      if (!isNum(w?.percent)) continue;
-      const main = w.bucket === "Codex";
-      const kind = main && w.minutes === 10080 ? "weekly" : main && isNum(w.minutes) && w.minutes <= 600 ? "session" : "other";
-      const dur = w.minutes === 10080 ? "Weekly" : isNum(w.minutes) && w.minutes % 60 === 0 ? `${w.minutes / 60}-hour` : w.minutes ? `${w.minutes}-minute` : humanize(String(w.slot || ""));
-      out.push({ key: w.key, label: `${w.bucket} / ${dur}`, kind, percent: w.percent, resets_at: w.resets_at ?? null, minutes: w.minutes ?? null });
-    }
-    return out;
-  }
   const seen = new Set<string>();
-  const push = (key: string, label: string, kind: string, p: unknown, r: unknown, extra?: Record<string, unknown>) => {
+  const push = (key: string, label: string, kind: string, p: unknown, r: unknown, facts?: Record<string, unknown>, marks?: { not_in_use?: boolean; critical?: boolean }) => {
     if (seen.has(key) || !isNum(p)) return;
     seen.add(key);
-    out.push({ key, label, kind, percent: p, resets_at: typeof r === "string" ? r : null, ...(extra || {}) });
+    out.push({
+      key, label, kind, percent: p, resets_at: typeof r === "string" ? r : null, facts: facts || {},
+      blocks: kind === "session" || kind === "weekly", no_session: false,
+      not_in_use: !!marks?.not_in_use, critical: !!marks?.critical, card_only: false,
+    });
   };
-  for (const [k, v] of Object.entries(usage)) {
-    // Only the documented limits: the response also carries unreleased fields under codenames (harbor_lantern, ...).
-    if (!/^(five_hour|seven_day(_[a-z_]+)?)$/.test(k) || k === "seven_day_breakdown") continue;
-    const m = v as any;
-    if (!m || typeof m !== "object" || !isNum(m.utilization)) continue;
-    const label = k === "five_hour" ? "Session (5-hour)" : k === "seven_day" ? "Weekly / all models" : k.startsWith("seven_day_") ? "Weekly / " + humanize(k.slice(10)) : humanize(k);
-    push(k, label, k === "five_hour" ? "session" : k === "seven_day" ? "weekly" : "other", isNum(m.utilization_precise) ? m.utilization_precise : m.utilization, m.resets_at);
-  }
   const limits = Array.isArray(usage.limits) ? usage.limits : [];
   const scopeName = (l: any) => {
     const s = l && l.scope && typeof l.scope === "object" ? l.scope : {};
     return String(s.model?.display_name || s.surface?.display_name || (typeof s.surface === "string" ? s.surface : "") || "");
   };
+  // A Model limit that arrives both as an old-style seven_day_<model> field and as a scoped Limit is kept once, as the scoped one.
+  const scopedNames = new Set<string>();
+  for (const l of limits) {
+    if (!l || typeof l !== "object" || l.kind !== "weekly_scoped") continue;
+    if (isNum(l.percent_precise) ? true : isNum(l.percent)) scopedNames.add((scopeName(l) || "Scoped").toLowerCase());
+  }
+  for (const [k, v] of Object.entries(usage)) {
+    // Only the documented limits: the response also carries unreleased fields under codenames (harbor_lantern, ...).
+    if (!/^(five_hour|seven_day(_[a-z_]+)?)$/.test(k) || k === "seven_day_breakdown") continue;
+    const m = v as any;
+    if (!m || typeof m !== "object" || !isNum(m.utilization)) continue;
+    if (k.startsWith("seven_day_")) {
+      const model = k === "seven_day_oauth_apps" ? "apps" : k.slice(10).toLowerCase();
+      if (scopedNames.has(model)) continue;
+    }
+    const label = k === "five_hour" ? "Session (5-hour)" : k === "seven_day" ? "Weekly / all models" : k.startsWith("seven_day_") ? "Weekly / " + humanize(k.slice(10)) : humanize(k);
+    push(k, label, k === "five_hour" ? "session" : k === "seven_day" ? "weekly" : "other", isNum(m.utilization_precise) ? m.utilization_precise : m.utilization, m.resets_at);
+  }
   for (const l of limits) {
     if (!l || typeof l !== "object") continue;
     const sl = scopeName(l);
     const p = isNum(l.percent_precise) ? l.percent_precise : l.percent;
-    if (l.kind === "five_hour" || l.kind === "session") push("five_hour", "Session (5-hour)", "session", p, l.resets_at);
-    else if (l.kind === "weekly_all") push("seven_day", "Weekly / all models", "weekly", p, l.resets_at);
-    else if (l.kind === "weekly_scoped") push("scoped:" + (sl || "Scoped"), "Weekly / " + (sl || "Scoped"), "other", p, l.resets_at);
-    else push(`limit:${l.kind || ""}:${sl}`, humanize(String(l.kind || "limit")) + (sl ? " / " + sl : ""), "other", p, l.resets_at);
+    const marks = { not_in_use: l.is_active === false, critical: l.severity === "critical" };
+    if (l.kind === "five_hour" || l.kind === "session") push("five_hour", "Session (5-hour)", "session", p, l.resets_at, undefined, marks);
+    else if (l.kind === "weekly_all") push("seven_day", "Weekly / all models", "weekly", p, l.resets_at, undefined, marks);
+    else if (l.kind === "weekly_scoped") push("scoped:" + (sl || "Scoped"), "Weekly / " + (sl || "Scoped"), "other", p, l.resets_at, undefined, marks);
+    else push(`limit:${l.kind || ""}:${sl}`, humanize(String(l.kind || "limit")) + (sl ? " / " + sl : ""), "other", p, l.resets_at, undefined, marks);
   }
   // Weekly points used by each model that has its own cap: its % of that cap times the cap's share of the weekly limit.
   const weeklyReset = usage.seven_day?.resets_at;
@@ -433,11 +459,75 @@ function meterRows(usage: any) {
   }
   const x = usage.extra_usage;
   if (x && typeof x === "object" && x.is_enabled === true) {
-    push("extra_usage", "Extra usage", "extra", x.utilization, null, {
+    const facts = {
       ...(isNum(x.used_credits) ? { used_credits: x.used_credits } : {}), ...(isNum(x.monthly_limit) ? { monthly_limit: x.monthly_limit } : {}),
-    });
+    };
+    if (isNum(x.utilization)) push("extra_usage", "Extra usage", "extra", x.utilization, null, facts);
+    else if (!seen.has("extra_usage")) {
+      // Card only: Extra usage without a numeric percent is shown but never written to history.
+      out.push({ key: "extra_usage", label: "Extra usage", kind: "extra", percent: null, resets_at: null, facts, blocks: false, no_session: false, not_in_use: false, critical: false, card_only: true });
+    }
+  }
+  // Card only: with no Session limit the card still shows one, at 0% and marked "no active session".
+  if (!out.some((r) => r.key === "five_hour")) {
+    out.push({ key: "five_hour", label: "Session (5-hour)", kind: "session", percent: 0, resets_at: null, facts: {}, blocks: true, no_session: true, not_in_use: false, critical: false, card_only: true });
   }
   return out;
+}
+export function meterRows(usage: any): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  if (!usage || typeof usage !== "object") return out;
+  if (Array.isArray(usage.codex_windows)) {
+    for (const w of usage.codex_windows) {
+      if (!isNum(w?.percent)) continue;
+      const main = w.bucket === "Codex";
+      const kind = main && w.minutes === 10080 ? "weekly" : main && isNum(w.minutes) && w.minutes <= 600 ? "session" : "other";
+      const dur = w.minutes === 10080 ? "Weekly" : isNum(w.minutes) && w.minutes % 60 === 0 ? `${w.minutes / 60}-hour` : w.minutes ? `${w.minutes}-minute` : humanize(String(w.slot || ""));
+      out.push({ key: w.key, label: `${w.bucket} / ${dur}`, kind, percent: w.percent, resets_at: w.resets_at ?? null, minutes: w.minutes ?? null });
+    }
+    return out;
+  }
+  return claudeRows(usage).filter((r) => !r.card_only).map((r) => ({ key: r.key, label: r.label, kind: r.kind, percent: r.percent, resets_at: r.resets_at, ...r.facts }));
+}
+// What a Claude account card shows, drawn from the same rows. Blocked counts only the Session limit and the Weekly limit:
+// a full Model limit or any other scoped Limit never makes an Account Blocked.
+export function claudeCard(usage: unknown, withCredits: boolean): ClaudeCard {
+  const rank = (k: string) => k === "five_hour" ? 0 : k === "seven_day" ? 1 : k.startsWith("scoped:") ? 2 : k.startsWith("seven_day_") ? 3 : k.startsWith("limit:") ? 4 : k === "extra_usage" ? 5 : 4;
+  const rows = claudeRows(usage)
+    .filter((r) => ["session", "weekly", "other", "extra"].includes(r.kind))
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r.key) - rank(b.r.key) || a.i - b.i)
+    .map((x) => x.r);
+  const limits: LimitRow[] = rows.map((r) => {
+    const row: LimitRow = {
+      key: r.key, label: r.label, kind: r.kind as LimitRow["kind"], percent: r.percent, resets_at: r.resets_at,
+      blocks: r.blocks, no_session: r.no_session, not_in_use: r.not_in_use, critical: r.critical,
+    };
+    if (r.kind === "extra" && withCredits) {
+      if (isNum(r.facts.used_credits)) row.used_credits = r.facts.used_credits;
+      if (isNum(r.facts.monthly_limit)) row.monthly_limit = r.facts.monthly_limit;
+    }
+    return row;
+  });
+  const counting = limits.filter((r) => r.blocks && !r.no_session && isNum(r.percent));
+  let availability: Availability = { percent: null, blocked: false, until: null };
+  if (counting.length) {
+    const percent = Math.max(...counting.map((r) => r.percent as number));
+    let until: string | null = null, best = -Infinity;
+    for (const r of counting) {
+      if ((r.percent as number) < 100 || !r.resets_at) continue;
+      const t = Date.parse(r.resets_at);
+      if (!isNaN(t) && t > best) { best = t; until = r.resets_at; }
+    }
+    availability = { percent, blocked: percent >= 100, until };
+  }
+  const five = limits.find((r) => r.key === "five_hour");
+  const bd = (usage as any)?.seven_day_breakdown;
+  const product_shares: ProductShare[] = (bd && Array.isArray(bd.rows) ? bd.rows : [])
+    .filter((r: any) => r && typeof r === "object" && isNum(r.percent) && r.percent > 0)
+    .map((r: any) => ({ key: String(r.key || ""), label: String(r.display_name || r.key || "Other"), percent: r.percent as number }))
+    .sort((a: ProductShare, b: ProductShare) => b.percent - a.percent);
+  return { limits, availability, session_resets_at: five && !five.no_session ? five.resets_at : null, product_shares };
 }
 async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unknown>) {
   const last = acc.last_snapshot_at ? new Date(acc.last_snapshot_at).getTime() : 0;
@@ -516,6 +606,7 @@ function publicView(a: any, role: Role = "admin") {
     usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
     team: a.team || "", monthly_cost: !admin || a.monthly_cost == null ? null : Number(a.monthly_cost),
     personal: !!a.personal,
+    ...(a.provider === "codex" ? {} : claudeCard(a.last_usage, admin)),
   };
 }
 

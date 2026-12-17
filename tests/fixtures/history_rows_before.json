@@ -1,0 +1,302 @@
+{
+  "full": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 41.7,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 62.5,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "seven_day_opus",
+      "label": "Weekly / Opus",
+      "kind": "other",
+      "percent": 10,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "scoped:Fable",
+      "label": "Weekly / Fable",
+      "kind": "other",
+      "percent": 29.8,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "model:fable",
+      "label": "Fable",
+      "kind": "model",
+      "percent": 14.9,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "surface:claude_code",
+      "label": "Claude Code",
+      "kind": "surface",
+      "percent": 40,
+      "resets_at": "2030-01-09T08:00:00Z",
+      "of_limit": true
+    },
+    {
+      "key": "surface:chat",
+      "label": "Chat",
+      "kind": "surface",
+      "percent": 20,
+      "resets_at": "2030-01-09T08:00:00Z",
+      "of_limit": true
+    },
+    {
+      "key": "spend",
+      "label": "Usage credits ($)",
+      "kind": "spend",
+      "percent": 5,
+      "resets_at": null,
+      "used_usd": 12.34
+    },
+    {
+      "key": "extra_usage",
+      "label": "Extra usage",
+      "kind": "extra",
+      "percent": 12.5,
+      "resets_at": null,
+      "used_credits": 250,
+      "monthly_limit": 2000
+    }
+  ],
+  "model_full": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 40,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 60,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "scoped:Fable",
+      "label": "Weekly / Fable",
+      "kind": "other",
+      "percent": 100,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "session_full": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 100,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 50,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "weekly_full": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 20,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 100,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "both_full": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 100,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 100,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "session_twice": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 30,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 40,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "codenames": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 10,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 20,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "model_dup": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 10,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 50,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "seven_day_fable",
+      "label": "Weekly / Fable",
+      "kind": "other",
+      "percent": 45,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "scoped:Fable",
+      "label": "Weekly / Fable",
+      "kind": "other",
+      "percent": 45,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "precise": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 99.6,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 40,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "no_session": [
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 30,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "not_in_use": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 10,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 20,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "scoped:Fable",
+      "label": "Weekly / Fable",
+      "kind": "other",
+      "percent": 0,
+      "resets_at": "2030-01-09T08:00:00Z"
+    },
+    {
+      "key": "limit:daily_app:Cowork",
+      "label": "Daily app / Cowork",
+      "kind": "other",
+      "percent": 100,
+      "resets_at": "2030-01-06T18:00:00Z"
+    }
+  ],
+  "extra_no_percent": [
+    {
+      "key": "five_hour",
+      "label": "Session (5-hour)",
+      "kind": "session",
+      "percent": 5,
+      "resets_at": "2030-01-06T15:00:00Z"
+    },
+    {
+      "key": "seven_day",
+      "label": "Weekly / all models",
+      "kind": "weekly",
+      "percent": 6,
+      "resets_at": "2030-01-09T08:00:00Z"
+    }
+  ],
+  "codex": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 25,
+      "resets_at": "2030-01-06T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 40,
+      "resets_at": "2030-01-09T08:00:00Z",
+      "minutes": 10080
+    },
+    {
+      "key": "codex:extra_model:primary",
+      "label": "extra_model / 5-hour",
+      "kind": "other",
+      "percent": 100,
+      "resets_at": "2030-01-06T15:00:00Z",
+      "minutes": 300
+    }
+  ]
+}
