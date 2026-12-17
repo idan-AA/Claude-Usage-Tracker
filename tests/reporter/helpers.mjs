@@ -144,12 +144,12 @@ export function readLog(env) {
 
 // One full hook run: local server, temp env with config, a sample copied into the temp root, hook input piped in.
 // Options: sample or generate(cwd) for the transcript, edit(text), mode, endpoint, machine, accountFile, noConfig,
-// cwd (the transcript's cwd) or cwdRel (path parts under the temp root), hookCwd, sessionId (null drops it), fileName, transcriptPath, stdin, env0.
+// cwd (the transcript's cwd) or cwdRel (path parts under the temp root), hookCwd, installedAt (written into the config), sessionId (null drops it), fileName, transcriptPath, stdin, env0.
 export async function runHook(t, o = {}) {
   const server = await startServer(o.mode ?? "ok");
   const e = makeEnv({
     accountFile: o.accountFile === undefined ? "claude.json" : o.accountFile,
-    config: o.noConfig ? null : { endpoint: o.endpoint ?? server.url, key: TEST_KEY, ...(o.machine ? { machine: o.machine } : {}) },
+    config: o.noConfig ? null : { endpoint: o.endpoint ?? server.url, key: TEST_KEY, ...(o.machine ? { machine: o.machine } : {}), ...(typeof o.installedAt === "string" ? { installedAt: o.installedAt } : {}) },
   });
   t.after(async () => { await server.close(); e.cleanup(); });
   const cwd = o.cwd ?? path.join(e.root, ...(o.cwdRel || ["work", "sample-project"]));

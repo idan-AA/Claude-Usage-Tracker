@@ -1,0 +1,73 @@
+// Requests in a transcript that records no Account are charged to the signed-in Account only from the install time on.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { startServer, makeEnv, useSample, runReporter, hookInput, assertPost, runHook, readLog, TEST_KEY } from "./helpers.mjs";
+import fs from "node:fs";
+import path from "node:path";
+
+const noOwner = (txt) => txt.split("\n").filter((l) => !l.includes('"type":"session-owner"')).join("\n");
+const A1_AT = "2026-03-14T10:01:00.000Z";
+const A1_ROW = {
+  day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 2, input: 25, cache_write: 200, cache_read: 2300, output: 100,
+  max_context: 1405, tool_calls: 2, tool_errors: 0, first_at: "2026-03-14T10:01:00.000Z", last_at: "2026-03-14T10:02:00.000Z",
+};
+
+async function posted(t, o) {
+  const { server, log } = await runHook(t, { sample: "counting.jsonl", edit: noOwner, ...o });
+  return { server, log };
+}
+
+test("A1 only requests at or after the install time are charged to the signed-in Account", async (t) => {
+  const { server, log } = await posted(t, { installedAt: A1_AT });
+  assert.equal(server.requests.length, 1);
+  assertPost(server.requests[0]);
+  const c = server.requests[0].body.conversations[0];
+  assert.equal(c.email, "signed-in@example.test");
+  assert.deepEqual(c.rows, [A1_ROW]);
+  assert.match(log, /1 requests skipped \(their Account's email is not known/);
+});
+
+test("A2 an install time before every request charges all of them", async (t) => {
+  const { server } = await posted(t, { installedAt: "2026-03-01T00:00:00.000Z" });
+  assertPost(server.requests[0]);
+  const c = server.requests[0].body.conversations[0];
+  assert.equal(c.email, "signed-in@example.test");
+  assert.equal(c.rows[0].requests, 3);
+});
+
+test("A3 an install time that does not parse keeps the old behaviour", async (t) => {
+  const { server } = await posted(t, { installedAt: "soon" });
+  assertPost(server.requests[0]);
+  const c = server.requests[0].body.conversations[0];
+  assert.equal(c.email, "signed-in@example.test");
+  assert.equal(c.rows[0].requests, 3);
+});
+
+test("A4 an install time after every request sends nothing", async (t) => {
+  const { server, log } = await posted(t, { installedAt: "2026-03-14T11:00:00.000Z" });
+  assert.equal(server.requests.length, 0);
+  assert.match(log, /no Account email found/);
+});
+
+test("A5 recorded Accounts are never touched by the install time", async (t) => {
+  const { server } = await runHook(t, { sample: "accounts.jsonl", installedAt: "2026-04-01T00:00:00.000Z" });
+  const { server: ref } = await runHook(t, { sample: "accounts.jsonl" });
+  assert.equal(server.requests.length, 1);
+  assertPost(server.requests[0]);
+  assert.deepEqual(server.requests[0].body, ref.requests[0].body);
+});
+
+test("A6 a dry run applies the install time from the config and sends nothing", async (t) => {
+  const server = await startServer("ok");
+  const e = makeEnv({ config: { endpoint: server.url, key: TEST_KEY, installedAt: A1_AT } });
+  t.after(async () => { await server.close(); e.cleanup(); });
+  const file = useSample("counting.jsonl", path.join(e.root, "transcripts"), { CWD: path.join(e.root, "work", "sample-project") });
+  fs.writeFileSync(file, noOwner(fs.readFileSync(file, "utf8")));
+  const r = await runReporter(["--dry-run", "--transcript", file, "--session-id", "conv-1"], { env: e.env });
+  assert.equal(r.code, 0);
+  const body = JSON.parse(r.stdout);
+  assertPost({ method: "POST", headers: { "content-type": "application/json", "x-dashboard-key": TEST_KEY }, body });
+  assert.equal(body.conversations[0].email, "signed-in@example.test");
+  assert.deepEqual(body.conversations[0].rows, [A1_ROW]);
+  assert.equal(server.requests.length, 0);
+});

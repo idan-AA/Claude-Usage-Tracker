@@ -91,6 +91,8 @@ function readTranscript(filePath, agent) {
   const byRequestId = new Map(), byMessageId = new Map(), all = [];
   const erroredToolUseIds = new Set();
   const owners = [];
+  const cwds = new Set();
+  let copied = 0;
   let firstCwd = "", version = "", badLines = 0, currentAccount = null, lineNo = 0, pos = 0;
   while (pos <= text.length) {
     let end = text.indexOf("\n", pos);
@@ -103,7 +105,7 @@ function readTranscript(filePath, agent) {
     let e;
     try { e = JSON.parse(line); } catch { badLines++; continue; }
     if (!isObj(e)) continue;
-    if (!firstCwd && typeof e.cwd === "string" && e.cwd) firstCwd = e.cwd;
+    if (typeof e.cwd === "string" && e.cwd) { cwds.add(e.cwd); if (!firstCwd) firstCwd = e.cwd; }
     if (typeof e.version === "string" && e.version) version = e.version;
     if (e.type === "session-owner") {
       if (typeof e.accountUuid === "string") { owners.push(e.accountUuid); currentAccount = e.accountUuid; }
@@ -120,10 +122,19 @@ function readTranscript(filePath, agent) {
         // A message id links entries only when it does not join two different request ids.
         if (byMsg && (!rid || byMsg.requestId === null)) r = byMsg;
       }
+      // Copy marker. When Claude Code resumes or forks a Conversation it copies the earlier requests into the new file and
+      // marks every copied assistant entry: `requestSessionId` names the file the request came from, and often
+      // `forkedFrom.sessionId` does too, both different from the entry's own `sessionId`. Confirmed by structure on real
+      // transcripts: every copy carried the marker and no request made in its own file did. A marked request is counted only
+      // in the file where it was made. Limit: a copy written by a Claude Code version that does not mark it is counted in
+      // both Conversations, and if the original file was deleted before it was reported, those requests are never reported.
+      const entryCopied = (typeof e.requestSessionId === "string" && e.requestSessionId !== "" && e.requestSessionId !== e.sessionId)
+        || (isObj(e.forkedFrom) && typeof e.forkedFrom.sessionId === "string" && e.forkedFrom.sessionId !== "" && e.forkedFrom.sessionId !== e.sessionId);
       if (!r) {
-        r = { at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
+        r = { copied: false, at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
         all.push(r);
       }
+      if (entryCopied) r.copied = true;
       if (rid && r.requestId === null) { r.requestId = rid; byRequestId.set(rid, r); }
       if (mid && !byMessageId.has(mid)) byMessageId.set(mid, r);
       if (at < r.at) r.at = at;
@@ -141,9 +152,10 @@ function readTranscript(filePath, agent) {
       }
     }
   }
-  const requests = all.map(({ requestId, ...r }) => r);
+  const requests = [];
+  for (const { requestId, copied: isCopy, ...r } of all) { if (isCopy) copied++; else requests.push(r); }
   if (owners.length) for (const r of requests) if (r.accountUuid === null) r.accountUuid = owners[0];
-  return { requests, erroredToolUseIds, owners, firstCwd, version, badLines };
+  return { requests, erroredToolUseIds, owners, firstCwd, version, badLines, cwds, copied };
 }
 
 // ---------------------------------------------------------------- Accounts (M7, P11)
@@ -160,7 +172,9 @@ function loadAccountSettings() {
   return null;
 }
 
-function resolveEmails(requests, accountSettings) {
+// A request whose transcript recorded no Account (accountUuid null) gets the signed-in email only when it was made at or after
+// fallbackFromMs (the install time); with fallbackFromMs null every such request gets it.
+function resolveEmails(requests, accountSettings, fallbackFromMs = null) {
   const s = isObj(accountSettings) ? accountSettings : {};
   const oauth = isObj(s.oauthAccount) && validEmail(s.oauthAccount.emailAddress) ? s.oauthAccount.emailAddress : null;
   const known = (uuid) => {
@@ -174,7 +188,10 @@ function resolveEmails(requests, accountSettings) {
   const oauthUuid = isObj(s.oauthAccount) && typeof s.oauthAccount.accountUuid === "string" ? s.oauthAccount.accountUuid : null;
   // The signed-in email stands in only when it is not known to be another Account than the one the transcript recorded.
   const signedIn = (uuid) => (typeof uuid !== "string" || oauthUuid === null || oauthUuid === uuid ? oauth : null);
-  for (const r of requests) r.email = known(r.accountUuid) || signedIn(r.accountUuid);
+  for (const r of requests) {
+    if (r.accountUuid === null && fallbackFromMs !== null && r.at < fallbackFromMs) { r.email = null; continue; }
+    r.email = known(r.accountUuid) || signedIn(r.accountUuid);
+  }
 }
 
 // ---------------------------------------------------------------- Project and Machine (M5, M6)
@@ -348,18 +365,47 @@ function readStdin() {
   });
 }
 
+function installedAtMs(config) {
+  if (!config || typeof config.installedAt !== "string") return null;
+  const ms = Date.parse(config.installedAt);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+// One shared context per run: the current Conversation, a sweep and a backfill all build through it.
+function makeContext(config) {
+  return { config, accounts: loadAccountSettings(), fallbackFromMs: installedAtMs(config), now: Date.now(), projectCache: new Map(), optOut: { ok: true, folders: [] } };
+}
+
+// Reads every file of one Conversation and builds it. Throws only when the FIRST file cannot be read.
+function prepareConversation({ id, files, hookCwd, ctx }) {
+  const requests = [], errored = new Set(), cwds = new Set();
+  let copied = 0, firstCwd = "", version = "";
+  for (let i = 0; i < files.length; i++) {
+    let tr;
+    try { tr = readTranscript(files[i].path, files[i].agent); } catch (err) { if (i === 0) throw err; continue; }
+    for (const r of tr.requests) requests.push(r);
+    for (const t of tr.erroredToolUseIds) errored.add(t);
+    for (const c of tr.cwds) cwds.add(c);
+    copied += tr.copied;
+    if (!firstCwd && tr.firstCwd) firstCwd = tr.firstCwd;
+    if (!version && tr.version) version = tr.version;
+  }
+  resolveEmails(requests, ctx.accounts, ctx.fallbackFromMs);
+  const cwd = firstCwd || (typeof hookCwd === "string" ? hookCwd : "");
+  let project = "unknown";
+  if (cwd) {
+    project = ctx.projectCache.get(cwd);
+    if (project === undefined) { project = projectName(cwd); ctx.projectCache.set(cwd, project); }
+  }
+  const built = buildConversation({ id, project, machine: machineName(ctx.config), version, requests, erroredToolUseIds: errored, now: ctx.now });
+  return { id, conversation: built.conversation, notes: built.notes, copied, optedOut: false };
+}
+
 // Reads the transcript and builds the Conversation. Throws only when the transcript cannot be read.
 function prepare({ transcriptPath, sessionId, hookCwd, config }) {
   const id = conversationId(sessionId, transcriptPath);
   if (!id) return { id: null };
-  const tr = readTranscript(transcriptPath, "main");
-  resolveEmails(tr.requests, loadAccountSettings());
-  const cwd = tr.firstCwd || (typeof hookCwd === "string" ? hookCwd : "");
-  const built = buildConversation({
-    id, project: cwd ? projectName(cwd) : "unknown", machine: machineName(config), version: tr.version,
-    requests: tr.requests, erroredToolUseIds: tr.erroredToolUseIds, now: Date.now(),
-  });
-  return { id, ...built };
+  return prepareConversation({ id, files: [{ path: transcriptPath, agent: "main" }], hookCwd, ctx: makeContext(config) });
 }
 
 // ---------------------------------------------------------------- hook run
@@ -436,6 +482,7 @@ async function dryRun(values) {
     return 1;
   }
   if (!prep.id) { process.stderr.write("No valid Conversation id (give --session-id).\n"); return 1; }
+  if (prep.copied > 0) process.stderr.write(`${prep.copied} requests were copied from an earlier Conversation and are counted there.\n`);
   for (const n of prep.notes) process.stderr.write((n === NO_EMAIL ? "No Account email found (is Claude Code signed in?), nothing would be sent." : n) + "\n");
   const body = prep.conversation ? buildBody(prep.conversation) : { action: "ingest", conversations: [] };
   process.stdout.write(JSON.stringify(body, null, 2) + "\n");
