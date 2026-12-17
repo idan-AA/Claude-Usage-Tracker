@@ -42,6 +42,7 @@ The **Insights** button turns this into, for any range and for all accounts, one
 - **What the data says:** accounts that need more room or are underused, a rebalance tip (only when one account was blocked while another on the same provider ended that same week under the underused threshold), unused spend, Fable's share and Fable limit hits, the busiest hours, where usage goes
 - **Five figures**, each compared with the previous period: % of weekly capacity used, hours blocked, weekly limits hit, Fable's share of weekly usage, and cost for the period (admins only; includes usage credits)
 - **By account:** share of usage, average and current week, blocked hours, weekly limits hit, Fable share, trend and a suggestion. 5-hour columns appear only when an account in view has a 5-hour limit.
+- **Where can usage be cut?:** the Conversations that used the most tokens in the range, from Conversation reports (see below). Shown to viewers too, without emails.
 - **More detail**, below the table: more figures, usage and blocked hours per day, a weekday by hour map, models (Fable vs all other models, and the Fable limit), where usage goes by product, other model and app limits, a week-by-week table, and every stretch an account was blocked
 
 Claude reports Fable on its own because Fable has its own weekly limit (a share of the overall one). It does not report Sonnet, Haiku or Opus one by one, so those are shown together as "Other models". A full Fable limit does not count as blocked, because other models keep working. Blocked means the 5-hour or weekly limit is at 100%.
@@ -54,10 +55,75 @@ Under **Costs & teams** an admin sets each subscription's monthly price, teams, 
 
 Before version 4 the product rows held each product's *share* of usage instead of its weekly points, and Fable's share was not recorded. `supabase/migrations/202612160001_backfill_product_points.sql` rebuilds both from the hourly raw responses. Run its step 1 to see how many rows will change, then step 2, then step 3 (which should report 0). Older product figures that have no raw response are left out of Insights rather than shown wrong.
 
+## Conversation reports
+
+A Conversation report is a summary of one Claude Code Conversation. It holds one row per Conversation, UTC day, model and agent kind (main or sub-agent). Each row has token counts by kind (fresh input, cache writes, cache reads, output), the number of requests, the largest context, tool calls and tool errors, and when the activity started and ended. It never holds prompt text, replies, tool input or output, file names or file contents.
+
+Insights shows the biggest Conversations under "Where can usage be cut?".
+
+**Reporter key.** A Reporter key can only send Conversation reports. The database script generates it once. Get it with `select reporter_key from claude_usage_config;`. Replacing it from the page comes later, with the Machines screen.
+
+**Sending a report by hand.** Replace the URL with your function URL and `$REPORTER_KEY` with your Reporter key. The data below is made up.
+
+```
+curl -X POST "https://<project>.supabase.co/functions/v1/claude-usage" \
+  -H "x-dashboard-key: $REPORTER_KEY" \
+  -H "content-type: application/json" \
+  -d '{
+    "action": "ingest",
+    "conversations": [{
+      "id": "0b9c2f6e-3c1d-4a3e-9f1a-2d7c5e8b1a40",
+      "email": "dev@example.com",
+      "project": "claude-usage-tracker",
+      "machine": "office-pc",
+      "version": "2.1.3",
+      "rows": [{
+        "day": "2026-12-17",
+        "model": "claude-opus-4-5-20251101",
+        "agent": "main",
+        "requests": 40,
+        "input": 1200,
+        "cache_write": 50000,
+        "cache_read": 3400000,
+        "output": 41000,
+        "max_context": 180000,
+        "tool_calls": 60,
+        "tool_errors": 1,
+        "first_at": "2026-12-17T09:00:00Z",
+        "last_at": "2026-12-17T10:35:00Z"
+      }]
+    }]
+  }'
+```
+
+A good answer is `{"ok":true,"conversations":1,"rows":1,"inserted":1,"updated":0,"unchanged":0}`. A row may also carry its own `email`, for a Conversation that switched Accounts partway.
+
+**Limits.** A batch holds 0 to 200 Conversations, with at most 2,000 rows in all. A Conversation has 1 to 500 rows. The request body can be up to 1,000,000 characters (more gets a 413 answer). A Project is a folder name, never a path. An empty batch is accepted and stores nothing, so you can use it to check a key.
+
+**Bad batches.** The function checks the whole batch first. If anything is wrong, it answers 400 with the place and the problem, and stores nothing. A field the function does not know is also wrong. Only the Reporter key can send reports. The owner, admin and view keys get 403, and a Reporter key can do nothing else.
+
+**Sending twice.** Reports are cumulative. Sending the same report again changes nothing. A later report (same or later last activity time) replaces the earlier one. An older report is ignored.
+
+**Matching Accounts.** Reports are matched to Claude Accounts by email, ignoring capital letters, when Insights is read. A report for a Personal account is shown only with the owner key. So is a report for an email that matches no current Claude Account, including the email of a removed Account. Those reports are left out of all totals for the other keys.
+
 ## Deploying
 
-1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor (then, once, the backfill above). It is the full schema: it creates the tables and history views, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
+Deploy in this order: the database script, then the function, then the page. The banner at the top of the page says which one is missing.
+
+1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor (then, once, the backfill above). It is the full schema: it creates the tables and history views, creates the Conversation tables and the Reporter key, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.
 3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html` and `_headers` (security headers).
 
 `worker/server.mjs` is the earlier worker-based prototype. Nothing uses it any more and it can be deleted.
+
+## Running the tests
+
+The tests need Docker, the Supabase CLI (use a current version) and Node (for `npx deno`). They only ever talk to 127.0.0.1 or localhost, and they refuse to run otherwise. Nothing here touches the hosted project.
+
+1. Run `supabase start`. `supabase/config.toml` turns off automatic migrations and seeding, so the local database starts empty and no scheduled job is created. Right after it starts, run `select jobname from cron.job;` against the local database (port 54322). If `claude-usage-snapshot` is listed, stop: an old CLI applied the migrations and that job would call the hosted function.
+2. In a second terminal, run `supabase functions serve claude-usage --no-verify-jwt`.
+3. Run `npx -y deno@2.1.4 test --allow-net --allow-env --allow-read tests/endpoint/`. The tests apply the database script twice (with the scheduled job's URL replaced by a dead local address, and the job removed), read the local keys, add test Accounts and post test reports. They refuse to run unless the database and function URLs are local. The defaults are `TEST_DB_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres` and `TEST_FUNCTION_URL=http://127.0.0.1:54321/functions/v1/claude-usage`.
+4. Each run adds new test rows with fresh ids. To start clean, run `supabase db reset`.
+5. Without Docker you can still type-check: `npx -y deno@2.1.4 check supabase/functions/claude-usage/index.ts tests/endpoint/*.ts`.
+6. To check the page by hand, temporarily set `const API` in `netlify-deploy/index.html` to `http://127.0.0.1:54321/functions/v1/claude-usage`, open the file in a browser, and sign in with the local owner, admin and view keys. Never commit that change.
+7. Run `supabase stop` when you are done.

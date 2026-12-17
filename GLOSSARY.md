@@ -61,8 +61,8 @@ An **Account** whose **Session limit** or **Weekly limit** is at 100%, so it can
 _Avoid_: Limited, capped, throttled
 
 **Active time**:
-Time during which an **Account**'s **Session limit** or **Weekly limit** went up.
-_Avoid_: Busy time, working hours
+Time during which an **Account**'s **Session limit** or **Weekly limit** went up. Not the same as **Working hours**.
+_Avoid_: Busy time
 
 **Insights**:
 The view that turns usage history into findings, figures and **Suggestions** for any range, **Team** or **Account**.
@@ -71,3 +71,37 @@ _Avoid_: Statistics, stats, history, analytics
 **Suggestion**:
 The verdict on one **Account** for a range: needs more, right-sized or underused, judged against thresholds the admin can change.
 _Avoid_: Recommendation, rating
+
+## Conversations
+
+**Conversation**:
+One Claude Code session on one machine, identified by Claude Code's session id. "Session" in this project means the **Session limit**.
+_Avoid_: session, chat, run
+
+**Reporter**:
+The script on a **Machine** that sends **Conversation** summaries to the dashboard.
+_Avoid_: Collector, agent, hook
+
+**Machine**:
+A computer running the **Reporter**.
+_Avoid_: Host, device, client
+
+**Project**:
+The folder a **Conversation** ran in, sent as the folder's name only (the git root folder's name inside a repository).
+_Avoid_: Repo, workspace, path
+
+**Model mix**:
+How reported tokens split across models. Distinct from **Model share**, which is the provider's Fable-versus-other split of **Weekly limit** points.
+_Avoid_: Model breakdown, model share
+
+**Weighted tokens**:
+One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count.
+_Avoid_: Cost, credits, score
+
+**Reporter key**:
+A key that can only send **Conversation** reports.
+_Avoid_: API key, machine key, token
+
+**Working hours**:
+The hours and weekdays the admin sets, used for the second **Blocked** figure.
+_Avoid_: Office hours, business hours

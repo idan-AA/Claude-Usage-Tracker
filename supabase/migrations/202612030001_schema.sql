@@ -41,6 +41,13 @@ update public.claude_usage_config
    set owner_key = encode(extensions.gen_random_bytes(24), 'hex')
  where owner_key is null;
 
+-- Reporter key, generated once. It can only send Conversation reports.
+-- Get it with: select reporter_key from claude_usage_config;
+alter table public.claude_usage_config add column if not exists reporter_key text;
+update public.claude_usage_config
+   set reporter_key = encode(extensions.gen_random_bytes(24), 'hex')
+ where reporter_key is null;
+
 -- One row per connected account. Tokens are stored encrypted with seal_key.
 create table if not exists public.claude_usage_accounts (
   id              uuid primary key default gen_random_uuid(),
@@ -302,6 +309,235 @@ $fn$;
 
 revoke all on function public.claude_usage_report(timestamptz, timestamptz, text, boolean, boolean) from public, anon, authenticated;
 grant execute on function public.claude_usage_report(timestamptz, timestamptz, text, boolean, boolean) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Conversation reports. A Reporter on each Machine sends token totals per
+-- (Conversation, UTC day, model, agent kind). Each report holds the running total so far,
+-- so a later report replaces the stored row, the same report again changes nothing, and
+-- an older report is ignored. Only counts are stored, never prompts or replies.
+-- No foreign key on purpose: removing an Account keeps its reports. They are matched to
+-- Accounts by email when Insights is read (see claude_usage_conversations_report).
+create table if not exists public.claude_usage_conversations (
+  conversation_id   text        not null,               -- Claude Code's session id for the Conversation
+  day               date        not null,               -- UTC day
+  model             text        not null,
+  agent             text        not null check (agent in ('main', 'sub')),
+  account_email     text        not null,               -- as reported; matched case-insensitively at read time
+  project           text        not null default '',    -- folder name only
+  machine           text        not null default '',    -- Machine name as reported
+  client_version    text        not null default '',    -- Claude Code version
+  requests          integer     not null default 0,
+  input_tokens      bigint      not null default 0,
+  cache_write_tokens bigint     not null default 0,
+  cache_read_tokens bigint      not null default 0,
+  output_tokens     bigint      not null default 0,
+  max_context       bigint      not null default 0,     -- largest input + cache tokens in one request
+  tool_calls        integer     not null default 0,
+  tool_errors       integer     not null default 0,
+  first_at          timestamptz not null,               -- activity inside this row
+  last_at           timestamptz not null,
+  received_at       timestamptz not null default now(), -- first stored
+  updated_at        timestamptz not null default now(), -- last changed
+  primary key (conversation_id, day, model, agent)
+);
+
+create index if not exists claude_usage_conversations_day_idx on public.claude_usage_conversations (day);
+create index if not exists claude_usage_conversations_email_idx on public.claude_usage_conversations (lower(account_email));
+
+-- One row per Machine that has sent reports. display_name is set by people, never by a report.
+create table if not exists public.claude_usage_machines (
+  name             text        primary key,             -- as reported
+  display_name     text        not null default '',
+  first_seen_at    timestamptz not null default now(),
+  last_reported_at timestamptz not null default now(),
+  last_version     text        not null default ''
+);
+
+-- Locked like the other tables: only the edge function (service role) may use them.
+alter table public.claude_usage_conversations enable row level security;
+alter table public.claude_usage_machines enable row level security;
+revoke all on public.claude_usage_conversations from anon, authenticated;
+revoke all on public.claude_usage_machines from anon, authenticated;
+
+-- Stores a batch of Conversation reports (already checked by the edge function).
+-- p_rows is a JSON array whose keys are the column names of claude_usage_conversations.
+-- The edge function rejects two rows with the same key before calling, because one
+-- statement may not change the same row twice.
+-- A stored row is replaced only when the report is the same age or newer and something differs.
+-- Returns {"inserted", "updated", "unchanged"}; an empty or null array writes nothing.
+create or replace function public.claude_usage_ingest(p_rows jsonb) returns jsonb
+language plpgsql volatile
+set search_path = public
+as $fn$
+declare
+  n_rows int;
+  n_ins  int := 0;
+  n_upd  int := 0;
+begin
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+    return jsonb_build_object('inserted', 0, 'updated', 0, 'unchanged', 0);
+  end if;
+  n_rows := jsonb_array_length(p_rows);
+  if n_rows = 0 then
+    return jsonb_build_object('inserted', 0, 'updated', 0, 'unchanged', 0);
+  end if;
+
+  with r as (
+    select * from jsonb_populate_recordset(null::public.claude_usage_conversations, p_rows)
+  ),
+  up as (
+    insert into public.claude_usage_conversations as c (
+      conversation_id, day, model, agent, account_email, project, machine, client_version,
+      requests, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, max_context,
+      tool_calls, tool_errors, first_at, last_at
+    )
+    select conversation_id, day, model, agent, account_email, project, machine, client_version,
+           requests, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, max_context,
+           tool_calls, tool_errors, first_at, last_at
+      from r
+    on conflict (conversation_id, day, model, agent) do update set
+      account_email      = excluded.account_email,
+      project            = excluded.project,
+      machine            = excluded.machine,
+      client_version     = excluded.client_version,
+      requests           = excluded.requests,
+      input_tokens       = excluded.input_tokens,
+      cache_write_tokens = excluded.cache_write_tokens,
+      cache_read_tokens  = excluded.cache_read_tokens,
+      output_tokens      = excluded.output_tokens,
+      max_context        = excluded.max_context,
+      tool_calls         = excluded.tool_calls,
+      tool_errors        = excluded.tool_errors,
+      first_at           = excluded.first_at,
+      last_at            = excluded.last_at,
+      updated_at         = now()
+    where excluded.last_at >= c.last_at
+      and (c.account_email, c.project, c.machine, c.client_version, c.requests, c.input_tokens,
+           c.cache_write_tokens, c.cache_read_tokens, c.output_tokens, c.max_context,
+           c.tool_calls, c.tool_errors, c.first_at, c.last_at)
+          is distinct from
+          (excluded.account_email, excluded.project, excluded.machine, excluded.client_version,
+           excluded.requests, excluded.input_tokens, excluded.cache_write_tokens,
+           excluded.cache_read_tokens, excluded.output_tokens, excluded.max_context,
+           excluded.tool_calls, excluded.tool_errors, excluded.first_at, excluded.last_at)
+    returning (xmax = 0) as ins
+  )
+  select count(*) filter (where ins), count(*) filter (where not ins)
+    into n_ins, n_upd
+    from up;
+
+  -- Machines: name, last report time and Claude Code version. Never touches display_name or first_seen_at.
+  insert into public.claude_usage_machines as m (name, last_reported_at, last_version)
+  select distinct on (machine) machine, now(), client_version
+    from jsonb_populate_recordset(null::public.claude_usage_conversations, p_rows)
+   where machine <> ''
+   order by machine, last_at desc
+  on conflict (name) do update set
+    last_reported_at = now(),
+    last_version     = excluded.last_version;
+
+  return jsonb_build_object('inserted', n_ins, 'updated', n_upd, 'unchanged', n_rows - n_ins - n_upd);
+end;
+$fn$;
+
+revoke all on function public.claude_usage_ingest(jsonb) from public, anon, authenticated;
+grant execute on function public.claude_usage_ingest(jsonb) to service_role;
+
+-- Top Conversations for one time range, as JSON. Used by Insights.
+-- A row counts when its activity overlaps the range. Reports are matched to Claude Accounts
+-- by email, case-insensitively (a Codex Account never matches). When two Accounts share an
+-- email the earliest created wins and the row is personal if any of them is personal.
+-- Reports that match no current Claude Account (including the email of a removed Account)
+-- and reports of Personal accounts are left out before anything is counted, unless p_personal
+-- is true (only for the owner key).
+-- p_opts.top = Conversations returned per Account (1 to 100, default 25); unmatched ones
+-- are grouped under one null Account and capped the same way.
+--   any     at least one report is visible to this caller, in any range
+--   counts  number of Conversations in the range per Account (a null for unmatched)
+--   top     per Conversation: c id, a/an Account id and name, e email, p personal, pr Project,
+--           mc Machine, ms models (most tokens first), start/end/mins, req, in/cw/cr/out token kinds,
+--           tot their sum, ctx largest context, tools/terr tool calls and errors, sub has sub-agent rows
+create or replace function public.claude_usage_conversations_report(
+  p_since timestamptz, p_until timestamptz, p_tz text default 'UTC', p_personal boolean default false, p_opts jsonb default '{}'::jsonb
+) returns jsonb
+language sql stable
+set search_path = public
+as $fn$
+with
+acc_now as (
+  select lower(account_email) as em, id, name, personal, created_at as at
+    from public.claude_usage_accounts
+   where provider = 'claude' and account_email <> ''
+),
+pick as (
+  select distinct on (em) em, id, name from acc_now order by em, at, id
+),
+priv as (
+  select em, bool_or(personal) as pers from acc_now group by em
+),
+lim as (
+  select least(greatest(coalesce((p_opts->>'top')::int, 25), 1), 100) as n
+),
+r as (
+  select c.*, pick.id as aid, pick.name as aname, coalesce(priv.pers, false) as pers
+    from public.claude_usage_conversations c
+    left join pick on pick.em = lower(c.account_email)
+    left join priv on priv.em = lower(c.account_email)
+   where p_personal or (pick.id is not null and not coalesce(priv.pers, false))
+),
+rr as (
+  select *, input_tokens + cache_write_tokens + cache_read_tokens + output_tokens as tk
+    from r
+   where day >= (p_since at time zone 'UTC')::date - 1 and day <= (p_until at time zone 'UTC')::date
+     and last_at >= p_since and first_at < p_until
+),
+mt as (
+  select conversation_id, aid, model, sum(tk) as mtot from rr group by conversation_id, aid, model
+),
+conv as (
+  select conversation_id as c, aid as a,
+         (array_agg(aname order by last_at desc))[1] as an,
+         (array_agg(account_email order by last_at desc))[1] as e,
+         bool_or(pers) as p,
+         (array_agg(project order by last_at desc))[1] as pr,
+         (array_agg(machine order by last_at desc))[1] as mach,
+         min(first_at) as st, max(last_at) as en,
+         sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
+         sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot,
+         max(max_context) as ctx, sum(tool_calls)::bigint as tools, sum(tool_errors)::bigint as terr,
+         bool_or(agent = 'sub') as sub
+    from rr group by conversation_id, aid
+),
+cm as (
+  select conv.*,
+         coalesce(nullif(m.display_name, ''), conv.mach) as mc,
+         round(extract(epoch from conv.en - conv.st) / 60)::int as mins,
+         (select coalesce(jsonb_agg(mt.model order by mt.mtot desc, mt.model), '[]'::jsonb)
+            from mt where mt.conversation_id = conv.c and mt.aid is not distinct from conv.a) as ms
+    from conv
+    left join public.claude_usage_machines m on m.name = conv.mach
+),
+ranked as (
+  select cm.*, row_number() over (partition by a order by tot desc, st, c) as rn from cm
+)
+select jsonb_build_object(
+  'v', 1,
+  'since', p_since, 'until', p_until, 'tz', p_tz,
+  'any', exists (select 1 from r),
+  'counts', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n)), '[]'::jsonb)
+               from (select a, count(*) as n from conv group by a) q),
+  'top', (select coalesce(jsonb_agg(jsonb_build_object(
+            'c', c, 'a', a, 'an', an, 'e', e, 'p', p, 'pr', pr, 'mc', mc, 'ms', ms,
+            'start', st, 'end', en, 'mins', mins, 'req', req,
+            'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot,
+            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub) order by tot desc, st, c), '[]'::jsonb)
+            from ranked where rn <= (select n from lim))
+);
+$fn$;
+
+revoke all on function public.claude_usage_conversations_report(timestamptz, timestamptz, text, boolean, jsonb) from public, anon, authenticated;
+grant execute on function public.claude_usage_conversations_report(timestamptz, timestamptz, text, boolean, jsonb) to service_role;
 
 -- ---------------------------------------------------------------------------
 -- Every 5 minutes, ask the edge function to check every account. This records

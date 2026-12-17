@@ -1,0 +1,24 @@
+# Local development and tests only (supabase start). Production deploys are unchanged:
+# the function is deployed with --no-verify-jwt, matching verify_jwt = false below.
+project_id = "claude-usage-tracker"
+
+[api]
+port = 54321
+
+[db]
+port = 54322
+major_version = 17
+
+[db.migrations]
+# Off on purpose: the database script schedules a job that calls the hosted function.
+# The tests apply the script themselves with that URL replaced. See README "Running the tests".
+enabled = false
+
+[db.seed]
+enabled = false
+
+[studio]
+enabled = false
+
+[functions.claude-usage]
+verify_jwt = false
