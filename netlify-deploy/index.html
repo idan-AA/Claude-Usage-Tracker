@@ -2079,8 +2079,8 @@ const MACH_STALE_DAYS = 3;
 let machKeyVal = "", machShown = false, machArmed = false, machArmTimer = null, machDirty = false, machSeq = 0;
 const machTimers = Object.create(null);
 const machPending = Object.create(null);
-const MACH_KEY_SAFE = /^[A-Za-z0-9._~-]+$/;
-const MACH_KEY_UNSAFE_MSG = "This Reporter key has characters that are not safe in a command. Replace the key to get a safe one.";
+const MACH_KEY_SAFE = /^[A-Za-z0-9._~-]{32,200}$/;
+const MACH_KEY_UNSAFE_MSG = "This Reporter key is not in the form the function accepts (32 to 200 letters, digits or . _ ~ -), so it cannot be used in a command. Replace the key to get a new one.";
 const machInfo = { now: null, owner: false, by: new Map() };
 function machCmdText(endpoint, key) {
   return ["git clone " + MACH_REPO, "cd Claude-Usage-Tracker", 'node reporter/claude-usage-reporter.mjs install --endpoint "' + endpoint + '" --key "' + key + '"'].join("\n");
