@@ -1239,6 +1239,9 @@ function insAccounts(d) {
   (d.accounts || []).forEach((a) => out.set(a.id, { id: a.id, name: a.name, provider: a.provider, plan: a.plan || (out.get(a.id) || {}).plan || "", team: a.team || "", cost: a.monthly_cost, removed: false }));
   return out;
 }
+/* Claude and Codex limits are not comparable, so Capacity and Points are counted per provider (fixed order). Anything that is not "codex" is Claude. */
+const PROVS = [["claude", "Claude"], ["codex", "Codex"]];
+function provOf(acc) { return acc && acc.provider === "codex" ? "codex" : "claude"; }
 function inFilter(acc) {
   const f = INS.filter;
   if (!f) return true;
@@ -1347,6 +1350,17 @@ function computeIns(d) {
       sessions: ss.length, avgSess: avg(ss.map((w) => w.peak)), toLimit: avg(toLimit), periodCost, ms,
       costPerWeekUsed: periodCost != null && t.w > 0 ? periodCost / (t.w / 100) : null, sugg, why };
   }).sort((x, y) => y.t.w - x.t.w);
+  /* per provider (D1): Capacity, Points and costs never mix Claude and Codex */
+  const prevPr = new Map(((P && P.names) || []).map((n) => [n.a, n.pr]));
+  const provId = (id) => provOf(accs.get(id) || { provider: prevPr.get(id) });
+  const byProv = PROVS.map(([p, label]) => {
+    const pr = rows.filter((r) => provOf(r.a) === p);
+    if (!pr.length) return null;
+    const cr = pr.filter((r) => r.periodCost != null);
+    return { p, label, W: sum(pr, (r) => r.t.w), capacity: sum(pr, (r) => r.tracked / 7 * 100), wks: Math.max(1 / 7, Math.max(...pr.map((r) => r.tracked)) / 7),
+      sub: cr.length ? sum(cr, (r) => r.periodCost) : null, costCap: sum(cr, (r) => r.tracked / 7 * 100), costUsed: sum(cr, (r) => r.t.w),
+      PW: ptot ? sum(ptot.filter((t) => provId(t.a) === p), (t) => t.w) : null };
+  }).filter(Boolean);
 
   const W = sum(totals, (t) => t.w), X = sum(totals, (t) => t.x), U = sum(totals, (t) => t.u);
   const BLK = sum(totals, (t) => t.blk), ACT = sum(totals, (t) => t.act), HS = sum(totals, (t) => t.hs), HW = sum(totals, (t) => t.hw);
@@ -1356,7 +1370,7 @@ function computeIns(d) {
   const sub = costRows.length ? sum(costRows, (r) => r.periodCost) : null;
   const cost = sub == null && !(U > 0) ? null : (sub || 0) + (U || 0);
   const costCap = sum(costRows, (r) => r.tracked / 7 * 100), costUsed = sum(costRows, (r) => r.t.w);
-  const unused = costCap > 0 ? sub * Math.max(0, 1 - costUsed / costCap) : null;
+  const unused = costCap > 0 ? sum(byProv.filter((b) => b.costCap > 0), (b) => b.sub * Math.max(0, 1 - b.costUsed / b.costCap)) : null;
   const P_ = ptot ? { W: sum(ptot, (t) => t.w), BLK: sum(ptot, (t) => t.blk), BLKW: hasW ? sum(ptot, (t) => t.blkw || 0) : sum(ptot, (t) => t.blk), ACT: sum(ptot, (t) => t.act), HW: sum(ptot, (t) => t.hw), HITS: sum(ptot, (t) => t.hs + t.hw) } : null;
 
   /* daily series over the whole range (local days) */
@@ -1412,7 +1426,7 @@ function computeIns(d) {
   });
   const rebalance = Array.from(pairs.values()).sort((x, y) => y.min - x.min)[0] || null;
 
-  return { R, accs, rows, W, X, U, BLK, BLKW, hasW, wh: hasW ? R.wh : null, ACT, HS, HW, capacity, cost, sub, unused, P_, dayKeys, byDay, grid, surfaces, other, models, events, wins, now, days, daily, has5h, th, rebalance };
+  return { R, accs, rows, W, X, U, BLK, BLKW, hasW, wh: hasW ? R.wh : null, ACT, HS, HW, capacity, byProv, cost, sub, unused, P_, dayKeys, byDay, grid, surfaces, other, models, events, wins, now, days, daily, has5h, th, rebalance };
 }
 
 /* fixed order, never cycled: slot 5 holds everything past the fourth surface */
@@ -1420,7 +1434,9 @@ function surfColor(i) { return "var(--viz-" + (Math.min(i, 4) + 1) + ")"; }
 
 function recsHtml(c) {
   const out = [];
-  if (c.capacity > 0 && c.W > 0) {
+  if (c.byProv.length > 1 && c.W > 0) {
+    out.push("Of the weekly capacity you have, you used " + c.byProv.map((b) => "<b>" + Math.round(b.W / b.capacity * 100) + "%</b> on " + b.label + " accounts (about " + r1(b.W / 100 / b.wks) + " accounts' worth a week out of " + r1(b.capacity / 100 / b.wks) + ")").join(" and ") + ". Claude and Codex limits are not comparable, so they are not added together.");
+  } else if (c.capacity > 0 && c.W > 0) {
     const wks = Math.max(1 / 7, Math.max(...c.rows.map((r) => r.tracked)) / 7);
     out.push("You used <b>" + Math.round(c.W / c.capacity * 100) + "%</b> of the weekly capacity you have: about " + r1(c.W / 100 / wks) + " accounts' worth a week out of " + r1(c.capacity / 100 / wks) + ".");
   }
@@ -1450,7 +1466,9 @@ const insTile = (v, k, dl) => '<div class="tile"><div class="v">' + esc(v) + '</
 /* the five headline figures */
 function tilesHtml(c) {
   const P = c.P_;
-  let h = insTile(c.capacity > 0 ? Math.round(c.W / c.capacity * 100) + "%" : "n/a", "Of weekly capacity used", P ? trend(c.W, P.W) : "") +
+  const caps = c.byProv.length > 1 ? c.byProv.map((b) => insTile(Math.round(b.W / b.capacity * 100) + "%", "Of weekly capacity used (" + b.label + ")", P ? trend(b.W, b.PW) : "")).join("")
+    : insTile(c.capacity > 0 ? Math.round(c.W / c.capacity * 100) + "%" : "n/a", "Of weekly capacity used", P ? trend(c.W, c.byProv.length ? c.byProv[0].PW : P.W) : "");
+  let h = caps +
     (c.hasW ? insTile(hrs(c.BLKW), "Hours blocked in working hours (all accounts)", "All hours: " + hrs(c.BLK) + (P ? " · " + trend(c.BLKW, P.BLKW) : ""))
       : insTile(hrs(c.BLK), "Hours blocked by a limit (all accounts)", P ? trend(c.BLK, P.BLK) : "")) +
     (c.has5h ? insTile(String(c.HS + c.HW), "Limits hit (" + c.HS + " 5-hour, " + c.HW + " weekly)", P ? trend(c.HS + c.HW, P.HITS) : "")
@@ -1462,10 +1480,12 @@ function tilesHtml(c) {
 
 /* the rest of the figures, in the details */
 function moreTilesHtml(c) {
-  let h = insTile(String(r1(c.W / 100)), "Weekly limits' worth used in total", "") +
+  let h = (c.byProv.length > 1 ? c.byProv.map((b) => insTile(String(r1(b.W / 100)), "Weekly limits' worth used (" + b.label + ")", "")).join("")
+    : insTile(String(r1(c.W / 100)), "Weekly limits' worth used in total", "")) +
     insTile(hrs(c.ACT), "Active hours (usage going up)", c.P_ ? trend(c.ACT, c.P_.ACT) : "");
   if (c.cost != null && isAdmin()) {
-    h += insTile(c.W > 0 && c.sub != null ? money(c.sub / (c.W / 100)) : "–", "Subscription cost per weekly limit's worth used", "") +
+    h += (c.byProv.length > 1 ? c.byProv.map((b) => insTile(b.W > 0 && b.sub != null ? money(b.sub / (b.W / 100)) : "–", "Subscription cost per weekly limit's worth used (" + b.label + ")", "")).join("")
+      : insTile(c.W > 0 && c.sub != null ? money(c.sub / (c.W / 100)) : "–", "Subscription cost per weekly limit's worth used", "")) +
       insTile(money(c.unused), "Spend on capacity nobody used", "");
     if (c.U > 0) h += insTile(money(c.U), "Usage credits spent", "");
   }
@@ -1491,11 +1511,12 @@ function dailyHtml(c) {
   }).join("");
   const n = c.dayKeys.length;
   const axis = '<div class="chart-axis"><span>' + esc(day(c.dayKeys[0])) + "</span><span>" + esc(day(c.dayKeys[Math.floor(n / 2)])) + "</span><span>" + esc(day(c.dayKeys[n - 1])) + "</span></div>";
-  const usageTip = (v, k) => day(k) + ": " + r1(v.w) + " points (" + r1(v.w / 100) + " weekly limits' worth)" +
+  const two = c.byProv.length > 1;
+  const usageTip = (v, k) => day(k) + ": " + r1(v.w) + " points (" + (two ? c.byProv.map((b) => b.label + " " + r1(sum(v.per.filter((p) => provOf(c.accs.get(p[0])) === b.p), (p) => p[1]))).join(", ") : r1(v.w / 100) + " weekly limits' worth") + ")" +
     (v.per.length ? "\n" + v.per.slice().sort((x, y) => y[1] - x[1]).slice(0, 6).map((p) => name(p[0]) + ": " + r1(p[1])).join("\n") : "");
   const blkTip = (v, k) => c.hasW ? day(k) + ": " + hrs(v.blkw) + " blocked in working hours, " + hrs(v.blk) + " in all hours, " + hrs(v.act) + " active"
     : day(k) + ": " + hrs(v.blk) + " blocked, " + hrs(v.act) + " active";
-  return detSec("daily", "Usage and blocked hours per day", "Usage in points: 100 = one account's whole weekly limit. Hover a bar to see who used it." + (c.hasW ? " Working hours: " + esc(whLabel(c.wh)) + "." : ""),
+  return detSec("daily", "Usage and blocked hours per day", "Usage in points: 100 = one account's whole weekly limit. " + (two ? "Claude and Codex points are added together in these bars, although their limits differ. Hover a bar to see each provider's part and who used it." : "Hover a bar to see who used it.") + (c.hasW ? " Working hours: " + esc(whLabel(c.wh)) + "." : ""),
     '<div class="two"><div><div class="chart-max">Usage · ' + esc(r1(max)) + ' points</div><div class="chart" role="img" aria-label="Usage per day">' + bars("w", max, usageTip) + "</div>" + axis + "</div>" +
     '<div><div class="chart-max">' + (c.hasW ? "Hours blocked in working hours, all accounts" : "Hours blocked, all accounts") + " · " + esc(hrs(maxB)) + '</div><div class="chart bad" role="img" aria-label="' + (c.hasW ? "Hours blocked in working hours per day" : "Hours blocked per day") + '">' + bars("blkw", maxB, blkTip) + "</div>" + axis + "</div></div>");
 }
@@ -1513,7 +1534,13 @@ function heatHtml(c) {
       h += '<span class="c" style="background:' + bg + '" data-tip="' + esc(DOW[d] + " " + hr + ":00–" + (hr + 1) + ":00\n" + r1(v) + " points in total, about " + r1(v / weeks) + " a week") + '"></span>';
     });
   });
-  return detSec("heat", "When the team uses it", "Weekly-limit points by weekday and hour, in " + esc(INS.data.tz) + ". Darker means more.", h + "</div>");
+  return detSec("heat", "When the team uses it", "Weekly-limit points by weekday and hour, in " + esc(INS.data.tz) + ". Darker means more." + (c.byProv.length > 1 ? " Claude and Codex points are added together." : ""), h + "</div>");
+}
+
+/* share of usage (D13): of all Points in view, or of the account's own provider's Points when both providers are in view */
+function acctShare(c, r) {
+  const t = c.byProv.length > 1 ? (c.byProv.find((b) => b.p === provOf(r.a)) || {}).W : c.W;
+  return t > 0 ? r.t.w / t * 100 : 0;
 }
 
 /* Conversations: "Where can usage be cut?" */
@@ -1850,7 +1877,6 @@ async function convFilter(kind, value, label, models) {
 
 function accountsHtml(c) {
   const max = Math.max(1, ...c.rows.map((r) => r.t.w));
-  const total = Math.max(1e-9, c.W);
   const label = { more: "Needs more", less: "Underused", ok: "Right-sized" };
   const icon = { more: "▲ ", less: "▼ ", ok: "✓ " };
   const showCost = isAdmin() && c.rows.some((r) => r.a.cost != null);
@@ -1861,7 +1887,7 @@ function accountsHtml(c) {
     const tr = c.P_ ? trend(r.t.w, r.pt ? r.pt.w : 0).replace(/ vs previous \d+ days/, "") : "–";
     const ms = model ? (model.per.find((x) => x.r === r) || {}).share : null;
     return '<tr><td><button class="acct-link" type="button" data-ins-acct="' + esc(a.id) + '">' + esc(a.name || "Unnamed") + '</button><div class="gone">' + esc(sub) + "</div></td>" +
-      "<td>" + hbar(r.t.w, max, Math.round(r.t.w / total * 100) + "%") + "</td>" +
+      "<td>" + hbar(r.t.w, max, Math.round(acctShare(c, r)) + "%") + "</td>" +
       '<td class="r">' + (r.avgWk == null ? "–" : esc(fmtPct(r.avgWk))) + "</td>" +
       '<td class="r">' + (r.cur == null ? "–" : esc(fmtPct(r.cur))) + "</td>" +
       '<td class="r">' + esc(hrs(r.t.blk)) + "</td>" +
@@ -1877,7 +1903,7 @@ function accountsHtml(c) {
   const th = c.th;
   return '<div class="ins-sec"><h3>By account</h3><div class="sub">Click an account to see only its numbers. ' + (c.has5h ? "Limits hit = 5-hour / weekly. " : "") +
     "Underused = under " + th.under + "% of the weekly limit on average; needs more = blocked " + th.moreH + "h or more a week" + (c.hasW ? " in working hours (" + esc(whLabel(c.wh)) + ")" : "") + ", or a weekly limit hit. Hover a suggestion for the reason.</div><div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr>" +
-    '<th>Account</th><th>Share of usage</th><th class="r">Avg week</th><th class="r">This week</th><th class="r">Blocked</th>' + (c.hasW ? '<th class="r" title="Working hours: ' + esc(whLabel(c.wh)) + '">Blocked in working hours</th>' : "") + '<th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
+    '<th>Account</th><th>Share of usage' + (c.byProv.length > 1 ? " (within its provider)" : "") + '</th><th class="r">Avg week</th><th class="r">This week</th><th class="r">Blocked</th>' + (c.hasW ? '<th class="r" title="Working hours: ' + esc(whLabel(c.wh)) + '">Blocked in working hours</th>' : "") + '<th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
     (model ? '<th class="r">' + esc(model.name) + " share</th>" : "") +
     (c.has5h ? '<th class="r">5-hour sessions</th><th class="r">To 5-hour limit</th>' : "") +
     (showCost ? '<th class="r">Cost/mo</th>' : "") + '<th class="r">Trend</th><th>Suggestion</th></tr></thead><tbody>' +
@@ -1936,12 +1962,13 @@ function otherLimitsHtml(c) {
 function weeksHtml(c) {
   const done = c.wins.filter((w) => w.kind === "weekly" && w.end <= c.now);
   if (!done.length) return "";
+  const two = new Set(done.map((w) => provOf(c.accs.get(w.a)))).size > 1;
   const by = new Map();
-  done.forEach((w) => { const k = weekStart(w.end).getTime(); if (!by.has(k)) by.set(k, []); by.get(k).push(w); });
-  const weeks = Array.from(by.entries()).sort((a, b) => b[0] - a[0]);
-  return detSec("weeks", "By week", "Weekly limits that reset that week, and how full they got.",
+  done.forEach((w) => { const k = weekStart(w.end).getTime(), p = two ? provOf(c.accs.get(w.a)) : "", key = k + "|" + p; if (!by.has(key)) by.set(key, { k, p, ws: [] }); by.get(key).ws.push(w); });
+  const weeks = Array.from(by.values()).sort((x, y) => y.k - x.k || (x.p === "codex") - (y.p === "codex"));
+  return detSec("weeks", "By week", two ? "Weekly limits that reset that week, and how full they got, per provider." : "Weekly limits that reset that week, and how full they got.",
     '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Week of</th><th class="r">Accounts</th><th>Average used</th><th class="r">Weekly limits\' worth used</th><th class="r">Hit the limit</th></tr></thead><tbody>' +
-    weeks.map(([k, ws]) => { const a = avg(ws.map((w) => w.peak)); return "<tr><td>" + esc(fmtDay(k)) + '</td><td class="r">' + ws.length + "</td><td>" + hbar(a, 100, fmtPct(a)) +
+    weeks.map(({ k, p, ws }) => { const a = avg(ws.map((w) => w.peak)); return "<tr><td>" + esc(fmtDay(k)) + (p ? '<div class="gone">' + (p === "codex" ? "Codex" : "Claude") + "</div>" : "") + '</td><td class="r">' + ws.length + "</td><td>" + hbar(a, 100, fmtPct(a)) +
       '</td><td class="r">' + esc(r1(sum(ws, (w) => w.peak) / 100)) + " of " + ws.length + '</td><td class="r">' + ws.filter((w) => w.peak >= 100).length + "</td></tr>"; }).join("") + "</tbody></table></div>");
 }
 
@@ -2091,11 +2118,11 @@ $("insExport").onchange = () => {
   const c = computeIns(INS.data);
   const nm = (id) => (c.accs.get(id) || {}).name || "";
   const tm = (id) => (c.accs.get(id) || {}).team || "";
-  if (kind === "accounts") csvDownload("usage-accounts", ["account", "team", "provider", "plan", "monthly_cost", "days_tracked", "weekly_points", "weekly_limits_used", "share_of_usage_pct", "avg_week_pct", "peak_week_pct", "this_week_pct", "blocked_hours", "blocked_hours_working_hours", "five_hour_limits_hit", "weekly_limits_hit", "model_share_pct", "active_hours", "sessions", "avg_session_pct", "avg_minutes_to_5h_limit", "cost_per_weekly_limit_used", "suggestion", "reason"],
-    c.rows.map((r) => ({ account: r.a.name, team: r.a.team, provider: r.a.provider, plan: r.a.plan, monthly_cost: r.a.cost, days_tracked: r1(r.tracked), weekly_points: r.t.w, weekly_limits_used: r1(r.t.w / 100),
-      share_of_usage_pct: c.W ? r1(r.t.w / c.W * 100) : 0, avg_week_pct: r.avgWk == null ? "" : r1(r.avgWk), peak_week_pct: r.maxWk == null ? "" : r.maxWk, this_week_pct: r.cur == null ? "" : r.cur,
+  if (kind === "accounts") csvDownload("usage-accounts", ["account", "team", "provider", "plan", "monthly_cost", "days_tracked", "weekly_points", "weekly_limits_used", "share_of_usage_pct", "avg_week_pct", "peak_week_pct", "this_week_pct", "blocked_hours", "blocked_hours_working_hours", "five_hour_limits_hit", "weekly_limits_hit", "model_share_pct", "active_hours", "sessions", "avg_session_pct", "avg_minutes_to_5h_limit", "cost_per_weekly_limit_used", "suggestion", "reason", "capacity_points"],
+    c.rows.map((r) => ({ account: r.a.name, team: r.a.team, provider: provOf(r.a), plan: r.a.plan, monthly_cost: r.a.cost, days_tracked: r1(r.tracked), weekly_points: r.t.w, weekly_limits_used: r1(r.t.w / 100),
+      share_of_usage_pct: r1(acctShare(c, r)), avg_week_pct: r.avgWk == null ? "" : r1(r.avgWk), peak_week_pct: r.maxWk == null ? "" : r.maxWk, this_week_pct: r.cur == null ? "" : r.cur,
       blocked_hours: r1(r.t.blk / 60), blocked_hours_working_hours: c.hasW ? r1((r.t.blkw || 0) / 60) : "", five_hour_limits_hit: r.t.hs, weekly_limits_hit: r.t.hw, model_share_pct: (() => { const m = c.models.find((x) => x.share); const x = m && m.per.find((y) => y.r === r); return x && x.share ? r1(x.share.pct) : ""; })(), active_hours: r1(r.t.act / 60), sessions: r.sessions, avg_session_pct: r.avgSess == null ? "" : r1(r.avgSess),
-      avg_minutes_to_5h_limit: r.toLimit == null ? "" : Math.round(r.toLimit), cost_per_weekly_limit_used: r.costPerWeekUsed == null ? "" : r.costPerWeekUsed.toFixed(2), suggestion: r.sugg, reason: r.why })));
+      avg_minutes_to_5h_limit: r.toLimit == null ? "" : Math.round(r.toLimit), cost_per_weekly_limit_used: r.costPerWeekUsed == null ? "" : r.costPerWeekUsed.toFixed(2), suggestion: r.sugg, reason: r.why, capacity_points: r1(r.tracked / 7 * 100) })));
   if (kind === "daily") csvDownload("usage-daily", ["date", "account", "team", "weekly_points", "session_points", "extra_credits"].concat(isAdmin() ? ["usage_credits_usd"] : [], ["active_minutes", "blocked_minutes", "blocked_minutes_working_hours"]),
     c.daily.map((x) => ({ date: x.d, account: nm(x.a), team: tm(x.a), weekly_points: x.w, session_points: x.s, extra_credits: x.x, usage_credits_usd: x.u == null ? "" : x.u, active_minutes: x.act, blocked_minutes: x.blk, blocked_minutes_working_hours: c.hasW ? (x.blkw || 0) : "" })));
   if (kind === "hourly") csvDownload("usage-by-hour", ["account", "team", "weekday", "hour", "weekly_points", "session_points"],
