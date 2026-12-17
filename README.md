@@ -40,7 +40,7 @@ Every 5 minutes a `pg_cron` job asks the function to check every account and wri
 The **Insights** button turns this into, for any range and for all accounts, one team or one account:
 
 - **What the data says:** accounts that need more room or are underused, a rebalance tip (only when one account was blocked while another on the same provider ended that same week under the underused threshold), unused spend, Fable's share and Fable limit hits, the busiest hours, where usage goes
-- **Five figures**, each compared with the previous period: % of weekly capacity used (one figure per provider when Claude and Codex accounts are both in view, because their limits are not comparable), hours blocked, weekly limits hit, Fable's share of weekly usage, and cost for the period (admins only; includes usage credits)
+- **Five figures**, each compared with the previous period: % of weekly capacity used (one figure per provider when Claude and Codex accounts are both in view, because their limits are not comparable; the By account share of usage is also within each account's provider), hours blocked, weekly limits hit, Fable's share of weekly usage, and cost for the period (admins only; includes usage credits)
 - **By account:** share of usage, average and current week, blocked hours, weekly limits hit, Fable share, trend and a suggestion. 5-hour columns appear only when an account in view has a 5-hour limit.
 - **More detail**, below the table: more figures, usage and blocked hours per day, a weekday by hour map, models (Fable vs all other models, and the Fable limit), where usage goes by product, other model and app limits, a week-by-week table, and every stretch an account was blocked
 

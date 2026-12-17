@@ -1466,9 +1466,14 @@ function heatHtml(c) {
   return detSec("heat", "When the team uses it", "Weekly-limit points by weekday and hour, in " + esc(INS.data.tz) + ". Darker means more." + (c.byProv.length > 1 ? " Claude and Codex points are added together." : ""), h + "</div>");
 }
 
+/* share of usage (D13): of all Points in view, or of the account's own provider's Points when both providers are in view */
+function acctShare(c, r) {
+  const t = c.byProv.length > 1 ? (c.byProv.find((b) => b.p === provOf(r.a)) || {}).W : c.W;
+  return t > 0 ? r.t.w / t * 100 : 0;
+}
+
 function accountsHtml(c) {
   const max = Math.max(1, ...c.rows.map((r) => r.t.w));
-  const total = Math.max(1e-9, c.W);
   const label = { more: "Needs more", less: "Underused", ok: "Right-sized" };
   const icon = { more: "▲ ", less: "▼ ", ok: "✓ " };
   const showCost = isAdmin() && c.rows.some((r) => r.a.cost != null);
@@ -1479,7 +1484,7 @@ function accountsHtml(c) {
     const tr = c.P_ ? trend(r.t.w, r.pt ? r.pt.w : 0).replace(/ vs previous \d+ days/, "") : "–";
     const ms = model ? (model.per.find((x) => x.r === r) || {}).share : null;
     return '<tr><td><button class="acct-link" type="button" data-ins-acct="' + esc(a.id) + '">' + esc(a.name || "Unnamed") + '</button><div class="gone">' + esc(sub) + "</div></td>" +
-      "<td>" + hbar(r.t.w, max, Math.round(r.t.w / total * 100) + "%") + "</td>" +
+      "<td>" + hbar(r.t.w, max, Math.round(acctShare(c, r)) + "%") + "</td>" +
       '<td class="r">' + (r.avgWk == null ? "–" : esc(fmtPct(r.avgWk))) + "</td>" +
       '<td class="r">' + (r.cur == null ? "–" : esc(fmtPct(r.cur))) + "</td>" +
       '<td class="r">' + esc(hrs(r.t.blk)) + "</td>" +
@@ -1494,7 +1499,7 @@ function accountsHtml(c) {
   const th = c.th;
   return '<div class="ins-sec"><h3>By account</h3><div class="sub">Click an account to see only its numbers. ' + (c.has5h ? "Limits hit = 5-hour / weekly. " : "") +
     "Underused = under " + th.under + "% of the weekly limit on average; needs more = blocked " + th.moreH + "h or more a week, or a weekly limit hit. Hover a suggestion for the reason.</div><div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr>" +
-    '<th>Account</th><th>Share of usage</th><th class="r">Avg week</th><th class="r">This week</th><th class="r">Blocked</th><th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
+    '<th>Account</th><th>Share of usage' + (c.byProv.length > 1 ? " (within its provider)" : "") + '</th><th class="r">Avg week</th><th class="r">This week</th><th class="r">Blocked</th><th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
     (model ? '<th class="r">' + esc(model.name) + " share</th>" : "") +
     (c.has5h ? '<th class="r">5-hour sessions</th><th class="r">To 5-hour limit</th>' : "") +
     (showCost ? '<th class="r">Cost/mo</th>' : "") + '<th class="r">Trend</th><th>Suggestion</th></tr></thead><tbody>' +
@@ -1666,7 +1671,7 @@ $("insExport").onchange = () => {
   const tm = (id) => (c.accs.get(id) || {}).team || "";
   if (kind === "accounts") csvDownload("usage-accounts", ["account", "team", "provider", "plan", "monthly_cost", "days_tracked", "weekly_points", "weekly_limits_used", "share_of_usage_pct", "avg_week_pct", "peak_week_pct", "this_week_pct", "blocked_hours", "five_hour_limits_hit", "weekly_limits_hit", "model_share_pct", "active_hours", "sessions", "avg_session_pct", "avg_minutes_to_5h_limit", "cost_per_weekly_limit_used", "suggestion", "reason", "capacity_points"],
     c.rows.map((r) => ({ account: r.a.name, team: r.a.team, provider: provOf(r.a), plan: r.a.plan, monthly_cost: r.a.cost, days_tracked: r1(r.tracked), weekly_points: r.t.w, weekly_limits_used: r1(r.t.w / 100),
-      share_of_usage_pct: c.W ? r1(r.t.w / c.W * 100) : 0, avg_week_pct: r.avgWk == null ? "" : r1(r.avgWk), peak_week_pct: r.maxWk == null ? "" : r.maxWk, this_week_pct: r.cur == null ? "" : r.cur,
+      share_of_usage_pct: r1(acctShare(c, r)), avg_week_pct: r.avgWk == null ? "" : r1(r.avgWk), peak_week_pct: r.maxWk == null ? "" : r.maxWk, this_week_pct: r.cur == null ? "" : r.cur,
       blocked_hours: r1(r.t.blk / 60), five_hour_limits_hit: r.t.hs, weekly_limits_hit: r.t.hw, model_share_pct: (() => { const m = c.models.find((x) => x.share); const x = m && m.per.find((y) => y.r === r); return x && x.share ? r1(x.share.pct) : ""; })(), active_hours: r1(r.t.act / 60), sessions: r.sessions, avg_session_pct: r.avgSess == null ? "" : r1(r.avgSess),
       avg_minutes_to_5h_limit: r.toLimit == null ? "" : Math.round(r.toLimit), cost_per_weekly_limit_used: r.costPerWeekUsed == null ? "" : r.costPerWeekUsed.toFixed(2), suggestion: r.sugg, reason: r.why, capacity_points: r1(r.tracked / 7 * 100) })));
   if (kind === "daily") csvDownload("usage-daily", ["date", "account", "team", "weekly_points", "session_points", "extra_credits"].concat(isAdmin() ? ["usage_credits_usd"] : [], ["active_minutes", "blocked_minutes"]),
