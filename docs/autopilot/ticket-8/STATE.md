@@ -1,7 +1,7 @@
 # Autopilot state (ticket #8)
-Cycle: ticket-8   Phase: PR
+Cycle: ticket-8   Phase: DONE (NEXT skipped as briefed)
 Branch: autopilot/ticket-8-machines   Base: autopilot/ticket-7-weighted-tokens (0a51f6a, PR #30 open, stacked on #25 and #14)
-PRs: none yet
+PRs: ticket 8 https://github.com/idan-AA/Claude-Usage-Tracker/pull/32 (open, stacked on #30)
 Review rounds this cycle: 3 (round 1: opus-reviewer PASS with 3 should-fix + security reviewer PASS with 1 should-fix; matt-pocock:code-review standards and spec; round 2 fresh opus-reviewer PASS)
 
 ## Wave ledger (current cycle)
@@ -17,6 +17,7 @@ Review rounds this cycle: 3 (round 1: opus-reviewer PASS with 3 should-fix + sec
 | 3 | Round 2 nit: key form check on the page | page | manager | DONE | G9 28 PASS |
 
 ## Log (newest first)
+2026-12-17 | PR | Branch pushed, stacked PR #32 opened on autopilot/ticket-7-weighted-tokens.
 2026-12-17 | PR | Pushing branch and opening the stacked PR on autopilot/ticket-7-weighted-tokens.
 2026-12-17 | REVIEW | Round 2 opus-reviewer PASS on 1fb3e13 (2 nits; key-form nit fixed by manager).
 2026-12-17 | REVIEW | matt-pocock:code-review: standards (2 hard plan-G10 notes, 11 judgement calls) and spec (6 small); fixed the empty state on a range without Limit history, label note, error helper.
