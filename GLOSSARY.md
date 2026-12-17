@@ -98,6 +98,10 @@ _Avoid_: Model breakdown, model share
 One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count.
 _Avoid_: Cost, credits, score
 
+**Agent kind**:
+Whether a part of a **Conversation** was done by the main agent or by a sub-agent it started. Not the **Reporter**.
+_Avoid_: Agent type, worker
+
 **Reporter key**:
 A key that can only send **Conversation** reports.
 _Avoid_: API key, machine key, token

@@ -427,6 +427,7 @@ begin
     from up;
 
   -- Machines: name, last report time and Claude Code version. Never touches display_name or first_seen_at.
+  -- last_reported_at moves on every batch, even one that changes no Conversation row: it says the Machine is still reporting.
   insert into public.claude_usage_machines as m (name, last_reported_at, last_version)
   select distinct on (machine) machine, now(), client_version
     from jsonb_populate_recordset(null::public.claude_usage_conversations, p_rows)
@@ -451,7 +452,7 @@ grant execute on function public.claude_usage_ingest(jsonb) to service_role;
 -- and reports of Personal accounts are left out before anything is counted, unless p_personal
 -- is true (only for the owner key).
 -- p_opts.top = Conversations returned per Account (1 to 100, default 25); unmatched ones
--- are grouped under one null Account and capped the same way.
+-- are grouped under one null Account and limited the same way.
 --   any     at least one report is visible to this caller, in any range
 --   counts  number of Conversations in the range per Account (a null for unmatched)
 --   top     per Conversation: c id, a/an Account id and name, e email, p personal, pr Project,

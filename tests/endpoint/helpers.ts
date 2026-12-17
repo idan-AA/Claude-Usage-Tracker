@@ -146,6 +146,7 @@ export async function post(
     method: "POST",
     headers: { "content-type": "application/json", ...(key == null ? {} : { "x-dashboard-key": key }) },
     body: JSON.stringify({ action, ...body }),
+    signal: AbortSignal.timeout(15_000), // a hung function fails the test instead of hanging the run
   });
   const text = await res.text(); // always consume the body
   let json: any = null;
