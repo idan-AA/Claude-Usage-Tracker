@@ -378,7 +378,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
     </div>
     <div class="th-row">
       <label for="whFrom">From</label>
-      <input class="field" id="whFrom" type="time" step="60" style="width:140px" autocomplete="off" data-1p-ignore data-lpignore="true">
+      <input class="field" id="whFrom" type="time" step="60" style="width:140px" aria-label="Working hours start" autocomplete="off" data-1p-ignore data-lpignore="true">
       <span>to</span>
       <input class="field" id="whTo" type="time" step="60" style="width:140px" aria-label="Working hours end" autocomplete="off" data-1p-ignore data-lpignore="true">
     </div>
@@ -1472,7 +1472,7 @@ function dailyHtml(c) {
     : day(k) + ": " + hrs(v.blk) + " blocked, " + hrs(v.act) + " active";
   return detSec("daily", "Usage and blocked hours per day", "Usage in points: 100 = one account's whole weekly limit. Hover a bar to see who used it." + (c.hasW ? " Working hours: " + esc(whLabel(c.wh)) + "." : ""),
     '<div class="two"><div><div class="chart-max">Usage · ' + esc(r1(max)) + ' points</div><div class="chart" role="img" aria-label="Usage per day">' + bars("w", max, usageTip) + "</div>" + axis + "</div>" +
-    '<div><div class="chart-max">' + (c.hasW ? "Hours blocked in working hours, all accounts" : "Hours blocked, all accounts") + " · " + esc(hrs(maxB)) + '</div><div class="chart bad" role="img" aria-label="Hours blocked per day">' + bars("blkw", maxB, blkTip) + "</div>" + axis + "</div></div>");
+    '<div><div class="chart-max">' + (c.hasW ? "Hours blocked in working hours, all accounts" : "Hours blocked, all accounts") + " · " + esc(hrs(maxB)) + '</div><div class="chart bad" role="img" aria-label="' + (c.hasW ? "Hours blocked in working hours per day" : "Hours blocked per day") + '">' + bars("blkw", maxB, blkTip) + "</div>" + axis + "</div></div>");
 }
 
 function heatHtml(c) {
@@ -1662,7 +1662,7 @@ function renderIns() {
   const stale = isAdmin() && (!(d.report.v >= 3) || !(d.version >= 4))
     ? '<div class="ins-sec"><p class="note" style="margin:0">' + (!(d.version >= 4) ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage" : "The database report is older than this page: run supabase/migrations/202612030001_schema.sql again") +
       " to get correct product figures, the Fable share and limits hit this week.</p></div>" : "";
-  const whStale = isAdmin() && !c.hasW ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again to count blocked hours inside working hours.</p></div>' : "";
+  const whStale = isAdmin() && !c.hasW ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again to count blocked hours inside working hours. Until then, blocked hours and Needs more use all hours.</p></div>' : "";
   $("insBody").innerHTML = stale + whStale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c) + "</div>" + tilesHtml(c) + accountsHtml(c) + convHtml(d) +
     '<h3 class="det-head">More detail</h3>' +
     detSec("figures", "More figures", "", moreTilesHtml(c)) + dailyHtml(c) + heatHtml(c) + modelsHtml(c) + productsHtml(c) + otherLimitsHtml(c) + weeksHtml(c) + eventsHtml(c) +
@@ -1811,7 +1811,7 @@ function saveWorkHours(ev) {
     return;
   }
   const from = $("whFrom").value.slice(0, 5), to = $("whTo").value.slice(0, 5);
-  if (!WH_TIME.test(from) || !WH_TIME.test(to)) return;
+  if (!WH_TIME.test(from) || !WH_TIME.test(to)) { $("whNote").textContent = "Set both times to save working hours."; return; }
   state.prefs.work_days = days; state.prefs.work_from = from; state.prefs.work_to = to;
   whDirty = true;
   $("costStatus").textContent = "Saved";
