@@ -120,10 +120,14 @@ Deploy in this order: the database script, then the function, then the page. The
 
 The tests need Docker, the Supabase CLI (use a current version) and Node (for `npx deno`). They only ever talk to 127.0.0.1 or localhost, and they refuse to run otherwise. Nothing here touches the hosted project.
 
+Without Docker, run the DB-free tests of the function's Limits: `npx -y deno@2.1.4 test --allow-env --allow-read tests/unit/`. They use hand-made provider responses in `tests/fixtures/` and never touch a database or the network.
+
+The steps below need Docker.
+
 1. Run `supabase start`. `supabase/config.toml` turns off automatic migrations and seeding, so the local database starts empty and no scheduled job is created. Right after it starts, run `select jobname from cron.job;` against the local database (port 54322). If `claude-usage-snapshot` is listed, stop: an old CLI applied the migrations and that job would call the hosted function. An error saying `cron.job` does not exist is the good outcome: nothing has run yet.
 2. In a second terminal, run `supabase functions serve claude-usage --no-verify-jwt`.
 3. Run `npx -y deno@2.1.4 test --allow-net --allow-env --allow-read tests/endpoint/`. The tests apply the database script twice (with the scheduled job's URL replaced by a dead local address, and the job removed), read the local keys, add test Accounts and post test reports. They refuse to run unless the database and function URLs are local. The defaults are `TEST_DB_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres` and `TEST_FUNCTION_URL=http://127.0.0.1:54321/functions/v1/claude-usage`.
 4. Each run adds new test rows with fresh ids. To start clean, run `supabase db reset`.
-5. Without Docker you can still type-check: `npx -y deno@2.1.4 check supabase/functions/claude-usage/index.ts tests/endpoint/*.ts`.
+5. Without Docker you can still type-check: `npx -y deno@2.1.4 check supabase/functions/claude-usage/index.ts tests/endpoint/*.ts tests/unit/*.ts tests/fixtures/*.ts`.
 6. To check the page by hand, temporarily set `const API` in `netlify-deploy/index.html` to `http://127.0.0.1:54321/functions/v1/claude-usage`, open the file in a browser, and sign in with the local owner, admin and view keys. Never commit that change.
 7. Run `supabase stop` when you are done.
