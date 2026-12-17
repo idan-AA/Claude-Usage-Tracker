@@ -107,5 +107,5 @@ A key that can only send **Conversation** reports.
 _Avoid_: API key, machine key, token
 
 **Working hours**:
-The hours and weekdays the admin sets, used for the second **Blocked** figure.
+The weekdays and hours of the day the admin sets for everyone (default Monday to Friday, 9:00 to 18:00). **Blocked** time inside them is the second **Blocked** figure, next to the all-hours one. They are read in the time zone of the person viewing **Insights**. Hours that end at or before they start run past midnight and belong to the weekday they start on.
 _Avoid_: Office hours, business hours

@@ -208,3 +208,32 @@ export function makeConversation(email: string, rows: RowIn[], over: Partial<Con
   counter += 1;
   return { id: `t-${RUN}-${counter}`, email, project: `proj-${RUN}`, machine: `pc-${RUN}`, version: "2.1.0", rows, ...over };
 }
+
+export type SnapIn = { at: Date; percent: number };
+
+/**
+ * For seeding only. Inserts Limit snapshots for one Account (one Weekly meter each) in one statement.
+ * percent >= 100 means Blocked. Goes through dbQuery, so it only ever runs against the local database.
+ */
+export async function seedSnapshots(
+  accountId: string,
+  snaps: SnapIn[],
+  opts: { name: string; email: string; resetsAt: Date },
+): Promise<void> {
+  if (snaps.length === 0) return;
+  await dbQuery(
+    `insert into claude_usage_history (account_id, provider, account_name, account_email, taken_at, meters, personal)
+     select $1::uuid, 'claude', $2, $3, x.at,
+            jsonb_build_array(jsonb_build_object('key', 'seven_day', 'label', 'Weekly', 'kind', 'weekly',
+                                                 'percent', x.percent, 'resets_at', $4::text)),
+            false
+       from jsonb_to_recordset($5::jsonb) as x(at timestamptz, percent numeric)`,
+    [
+      accountId,
+      opts.name,
+      opts.email,
+      opts.resetsAt.toISOString(),
+      JSON.stringify(snaps.map((s) => ({ at: s.at.toISOString(), percent: s.percent }))),
+    ],
+  );
+}

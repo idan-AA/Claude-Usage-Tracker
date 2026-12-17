@@ -184,6 +184,9 @@ revoke all on public.claude_usage_windows        from anon, authenticated;
 -- Product rows (kind surface) only count when they hold weekly points (of_limit); older rows held a share and are skipped.
 --   totals    per account: weekly/session points, extra-usage credits, usage credits in dollars (u), active and blocked minutes, limits hit
 --   daily     the same per local day
+--   blkw      (in totals and daily) blocked minutes inside Working hours: the part of each blocked
+--             snapshot's span inside a working window, on the snapshot's local day like blk (ticket #10)
+--   wh        the Working hours used: prefs work_days, work_from, work_to, or Mon to Fri 09:00 to 18:00
 --   heat      weekly/session points by weekday (1 = Monday) and local hour
 --   surfaces  points per product (Claude Code, chat, ...), per capped model (kind model, e.g. Fable); other = model and app limits
 --   events    each stretch of time an account sat at a limit
@@ -238,6 +241,41 @@ s2 as (
 s3 as (
   select s2.*, sum(case when blocked then 0 else 1 end) over (partition by a order by t) as grp from s2
 ),
+-- Working hours (ticket #10), from the shared preferences. work_days: ISO weekdays (1 = Monday);
+-- work_from, work_to: "HH:MM". Invalid weekdays are dropped; nothing valid gives Monday to Friday.
+-- A missing or invalid time gives 09:00 (from) or 18:00 (to). Never raises.
+wh as (
+  select coalesce((select array_agg(distinct (e #>> '{}')::int order by (e #>> '{}')::int)
+                     from jsonb_array_elements(case when jsonb_typeof(c.p->'work_days') = 'array'
+                                                    then c.p->'work_days' else '[]'::jsonb end) e
+                    where jsonb_typeof(e) = 'number' and (e #>> '{}') ~ '^[1-7]$'),
+                  array[1, 2, 3, 4, 5]) as days,
+         case when c.p->>'work_from' ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then c.p->>'work_from' else '09:00' end as wf,
+         case when c.p->>'work_to'   ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then c.p->>'work_to'   else '18:00' end as wt
+    from (select coalesce((select prefs from public.claude_usage_config where id = 1), '{}'::jsonb) as p) c
+),
+-- Blocked minutes inside Working hours (ticket #10). A blocked snapshot covers [t, t + span_next), as for blk.
+-- A working window belongs to the local date d it starts on, when d is a working day: from d + wf to
+-- d + wt, or to the next day's wt when wt is not after wf (equal = 24 hours). Local times become instants
+-- with "at time zone p_tz", so daylight saving changes are handled by Postgres.
+-- Minutes go to the local day of t, like blk, so blkw is never more than blk on any day.
+wkw as (
+  select b.a, (b.t at time zone p_tz)::date as day,
+         sum(greatest(0, extract(epoch from
+               least(b.t + b.span_next::float8 * interval '1 minute',
+                     ((g.d + case when wh.wt::time <= wh.wf::time then 1 else 0 end) + wh.wt::time) at time zone p_tz)
+             - greatest(b.t, (g.d + wh.wf::time) at time zone p_tz)) / 60)) as blkw
+    from s3 b
+   cross join wh
+   cross join lateral (
+     select (b.t at time zone p_tz)::date + i as d
+       from generate_series(-1, ((b.t + b.span_next::float8 * interval '1 minute') at time zone p_tz)::date
+                                - (b.t at time zone p_tz)::date) as i
+   ) g
+   where b.blocked
+     and extract(isodow from g.d)::int = any (wh.days)
+   group by b.a, (b.t at time zone p_tz)::date
+),
 pts as (
   select a, (t at time zone p_tz)::date as day,
          sum(dp) filter (where kind = 'weekly') as w, sum(dp) filter (where kind = 'session') as sp,
@@ -251,8 +289,11 @@ mns as (
 ),
 daily as (
   select coalesce(pts.a, mns.a) as a, coalesce(pts.day, mns.day) as day,
-         coalesce(w, 0) as w, coalesce(sp, 0) as s, coalesce(x, 0) as x, coalesce(u, 0) as u, coalesce(act, 0) as act, coalesce(blk, 0) as blk
+         coalesce(w, 0) as w, coalesce(sp, 0) as s, coalesce(x, 0) as x, coalesce(u, 0) as u, coalesce(act, 0) as act, coalesce(blk, 0) as blk,
+         coalesce(wkw.blkw, 0) as blkw
     from pts full join mns on pts.a = mns.a and pts.day = mns.day
+    -- every wkw row has a matching mns row (both come from blocked snapshots in s3)
+    left join wkw on wkw.a = mns.a and wkw.day = mns.day
 ),
 win as (
   select a, k, (array_agg(l order by t desc))[1] as l, (array_agg(kind order by t desc))[1] as kind,
@@ -266,7 +307,7 @@ win_in as (
   select * from win where e >= p_since and e < p_until + interval '8 days'
 ),
 tot as (
-  select a, sum(w) as w, sum(s) as s, sum(x) as x, sum(u) as u, sum(act) as act, sum(blk) as blk from daily group by a
+  select a, sum(w) as w, sum(s) as s, sum(x) as x, sum(u) as u, sum(act) as act, sum(blk) as blk, sum(blkw) as blkw from daily group by a
 ),
 -- A limit counts as hit in the range when it reached 100% inside the range, also in a window that has not reset yet.
 hits as (
@@ -281,17 +322,18 @@ names as (
    order by account_id, taken_at desc
 )
 select jsonb_build_object(
-  'v', 3,
+  'v', 4,
   'since', p_since, 'until', p_until, 'tz', p_tz,
+  'wh', (select jsonb_build_object('days', to_jsonb(days), 'from', wf, 'to', wt) from wh),
   'first_at', (select min(taken_at) from public.claude_usage_history where p_personal or not personal),
   'snapshots', (select count(distinct (a, t)) from dd),
   'names', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n, 'pr', pr, 'plan', plan, 'last', last)), '[]') from names),
   'totals', (select coalesce(jsonb_agg(jsonb_build_object(
-               'a', tot.a, 'w', round(tot.w, 2), 's', round(tot.s, 2), 'x', round(tot.x, 2), 'u', round(tot.u, 2), 'act', round(tot.act), 'blk', round(tot.blk),
+               'a', tot.a, 'w', round(tot.w, 2), 's', round(tot.s, 2), 'x', round(tot.x, 2), 'u', round(tot.u, 2), 'act', round(tot.act), 'blk', round(tot.blk), 'blkw', round(tot.blkw),
                'hs', coalesce(hits.hs, 0), 'hw', coalesce(hits.hw, 0))), '[]')
                from tot left join hits on hits.a = tot.a),
   'daily', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object(
-               'a', a, 'd', day, 'w', round(w, 2), 's', round(s, 2), 'x', round(x, 2), 'u', round(u, 2), 'act', round(act), 'blk', round(blk)) order by day), '[]') from daily) end,
+               'a', a, 'd', day, 'w', round(w, 2), 's', round(s, 2), 'x', round(x, 2), 'u', round(u, 2), 'act', round(act), 'blk', round(blk), 'blkw', round(blkw)) order by day), '[]') from daily) end,
   'heat', case when p_summary then null else (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'dow', dow, 'h', h, 'w', round(w, 2), 's', round(sp, 2))), '[]') from (
                select a, extract(isodow from t at time zone p_tz)::int as dow, extract(hour from t at time zone p_tz)::int as h,
                       coalesce(sum(dp) filter (where kind = 'weekly'), 0) as w, coalesce(sum(dp) filter (where kind = 'session'), 0) as sp
