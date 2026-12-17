@@ -281,6 +281,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
         <option value="hourly">Usage by weekday and hour</option>
         <option value="windows">Every limit window</option>
         <option value="events">Times blocked by a limit</option>
+        <option value="conv">Top Conversations</option>
+        <option value="conv_projects">Usage by Project</option>
+        <option value="conv_models">Model mix</option>
       </select>
     </div>
     <div id="insBody"></div>
@@ -503,6 +506,7 @@ function lock(msg) {
   if ($("addDlg").open) $("addDlg").close();
   if ($("costDlg").open) $("costDlg").close();
   if (INS.open) showIns(false);
+  INS.data = null; INS.conv = null; INS.seq++;
   showGate(msg);
 }
 $("gateForm").addEventListener("submit", async (ev) => {
@@ -2004,7 +2008,7 @@ function convHtml(d) {
   if (src.hidden_names === true || C.hidden_names === true) note += '<p class="note">Project and Machine names are hidden on view-only links.</p>';
   if (F) {
     const lab = (F.kind === "pr" || F.kind === "mc") && (src.hidden_names === true || C.hidden_names === true) ? "<b>" + esc(F.label) + "</b>" : F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
-    note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
+    note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + "The Top Conversations CSV export follows this too. " + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
   }
   if (W) {
     const partial = (C.cov || []).filter((x) => x && keep(x.a) && Number(x.w) > 0 && Number(x.wc) < 0.95 * Number(x.w)).length;
@@ -2322,10 +2326,56 @@ document.addEventListener("pointermove", (ev) => {
   tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
 });
 
+/* CSV: one cell. Text that a spreadsheet would read as a formula gets a leading apostrophe; numbers stay as they are. */
+function csvCell(v) {
+  let t = v == null ? "" : String(v);
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+}
+/* the three Conversation CSVs. kind: "conv" | "conv_projects" | "conv_models". keep(a) as in convHtml (a may be null).
+   who: { admin, owner }. acct(a) gives { account, team }. Returns null when there is no report, else { name, cols, rows }. */
+function convCsv(kind, C, keep, who, acct) {
+  if (!C || typeof C !== "object") return null;
+  const n = (v) => v == null || v === "" ? "" : Number(v);
+  const cmp = (x, y) => x < y ? -1 : x > y ? 1 : 0;
+  const W = convW(C), sk = W ? "wt" : "tot";
+  const base = (x) => ({ requests: n(x.req), input_tokens: n(x.in), cache_write_tokens: n(x.cw), cache_read_tokens: n(x.cr), output_tokens: n(x.out), total_tokens: n(x.tot), weighted_tokens_estimate: n(x.wt), estimated_points: n(x.ep) });
+  const TOK = ["requests", "input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens", "total_tokens"];
+  if (kind === "conv") {
+    const seen = new Set(), list = [], mark = Number(C.big_ctx) || 150000;
+    (C.top || []).concat(C.big || []).forEach((r) => {
+      if (!r || !keep(r.a || null)) return;
+      const k = r.c + "|" + (r.a || "");
+      if (!seen.has(k)) { seen.add(k); list.push(r); }
+    });
+    list.sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0) || cmp(String(x.start), String(y.start)) || cmp(String(x.c), String(y.c)));
+    const cols = ["conversation_id", "project", "machine", "account", "team"].concat(who.admin ? ["email"] : [], who.owner ? ["personal"] : [],
+      ["models", "started", "ended", "minutes"], TOK, ["largest_context", "large_context", "sub_agent_requests", "sub_agent_tokens", "sub_agent_weighted_tokens_estimate", "weighted_tokens_estimate", "estimated_points", "tool_calls", "tool_errors"]);
+    return { name: "conversations-top", cols, rows: list.map((r) => Object.assign(base(r), acct(r.a || null), {
+      conversation_id: r.c, project: r.pr, machine: r.mc, email: r.e || "", personal: !!r.p, models: (r.ms || []).join("; "), started: r.start, ended: r.end, minutes: n(r.mins),
+      largest_context: n(r.ctx), large_context: (Number(r.ctx) || 0) >= mark, sub_agent_requests: n(r.sreq), sub_agent_tokens: n(r.stot), sub_agent_weighted_tokens_estimate: n(r.swt),
+      tool_calls: n(r.tools), tool_errors: n(r.terr) })) };
+  }
+  if (kind === "conv_projects") {
+    const list = (C.projects || []).filter((x) => x && keep(x.a || null)).slice()
+      .sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0) || cmp(String(x.pr), String(y.pr)) || cmp(String(x.a || ""), String(y.a || "")));
+    return { name: "conversations-by-project", cols: ["project", "account", "team", "conversations"].concat(TOK, ["largest_context", "weighted_tokens_estimate", "estimated_points"]),
+      rows: list.map((x) => Object.assign(base(x), acct(x.a || null), { project: x.pr, conversations: n(x.n), largest_context: n(x.ctx) })) };
+  }
+  if (kind === "conv_models") {
+    const list = (C.models || []).filter((x) => x && keep(x.a || null));
+    const at = new Map();
+    list.forEach((x) => at.set(x.a || "", (at.get(x.a || "") || 0) + (Number(x.tot) || 0)));
+    const rows = list.map((x) => Object.assign(base(x), acct(x.a || null), { model: x.m, family: (CONV_FAM.find((f) => f.k === convFam(x.m)) || {}).label || "Other", conversations: n(x.n),
+      share_of_account_tokens_pct: at.get(x.a || "") > 0 ? r1((Number(x.tot) || 0) / at.get(x.a || "") * 100) : "" }));
+    rows.sort((x, y) => cmp(x.account, y.account) || cmp(x.team, y.team) || (Number(y.total_tokens) || 0) - (Number(x.total_tokens) || 0) || cmp(String(x.model), String(y.model)));
+    return { name: "conversations-model-mix", cols: ["account", "team", "model", "family", "conversations"].concat(TOK, ["share_of_account_tokens_pct", "weighted_tokens_estimate", "estimated_points"]), rows };
+  }
+  return null;
+}
 /* CSV exports */
 function csvDownload(name, cols, rows) {
-  const cell = (v) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
-  const text = [cols.join(",")].concat(rows.map((r) => cols.map((c) => cell(r[c])).join(","))).join("\n");
+  const text = [cols.join(",")].concat(rows.map((r) => cols.map((c) => csvCell(r[c])).join(","))).join("\n");
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
   const a = document.createElement("a");
   a.href = url; a.download = name + "-" + new Date().toISOString().slice(0, 10) + ".csv";
@@ -2336,6 +2386,18 @@ $("insExport").onchange = () => {
   const kind = $("insExport").value;
   $("insExport").value = "";
   if (!kind || !INS.data) return;
+  if (kind === "conv" || kind === "conv_projects" || kind === "conv_models") {
+    const accs = insAccounts(INS.data);
+    const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
+    const F = INS.conv;
+    const src = kind === "conv" && F && F.state === "ok" && F.forData === INS.data && F.data && F.data.conversations ? F.data.conversations : INS.data.conversations;
+    const acct = (a) => a ? { account: (accs.get(a) || {}).name || "Unnamed", team: (accs.get(a) || {}).team || "" } : { account: "Not connected", team: "" };
+    const out = convCsv(kind, src, keep, { admin: isAdmin(), owner: isOwner() }, acct);
+    if (!out) { toast("This report has no Conversation part yet, so there is nothing to export."); return; }
+    if (!out.rows.length) { toast("No Conversation reports in this range" + (INS.filter || (kind === "conv" && F) ? " for this selection" : "") + "."); return; }
+    csvDownload(out.name, out.cols, out.rows);
+    return;
+  }
   const c = computeIns(INS.data);
   const nm = (id) => (c.accs.get(id) || {}).name || "";
   const tm = (id) => (c.accs.get(id) || {}).team || "";
