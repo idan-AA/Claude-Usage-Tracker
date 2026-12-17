@@ -630,16 +630,16 @@ hs as (
     from hdd group by a, t
 ),
 hsp as (
-  -- span: minutes since the previous snapshot of the Account (any snapshot), capped at 10, like span_prev.
+  -- span: minutes since the previous snapshot of the Account (any snapshot), capped at 10, numeric like span_prev.
   select hs.*,
-         least(coalesce(extract(epoch from (t - lag(t) over (partition by a order by t))) / 60, 5), 10)::float8 as span
+         least(coalesce(extract(epoch from (t - lag(t) over (partition by a order by t))) / 60, 5), 10) as span
     from hs
 ),
 ev as (
   -- Snapshot intervals with Active time (typ 1) and report rows (typ 0, reach = last activity plus 10 minutes).
   select a, t as at, 1 as typ, w, span, null::timestamptz as re from hsp where active
   union all
-  select aid, first_at, 0, null::numeric, null::float8, last_at + interval '10 minutes'
+  select aid, first_at, 0, null::numeric, null::numeric, last_at + interval '10 minutes'
     from rw where aid is not null
 ),
 sw as (
@@ -649,8 +649,8 @@ sw as (
 ),
 cv as (
   select a, sum(span) as act,
-         coalesce(sum(w) filter (where reach >= at - span * interval '1 minute'), 0) as wc,
-         coalesce(sum(span) filter (where reach >= at - span * interval '1 minute'), 0) as actc
+         coalesce(sum(w) filter (where reach >= at - span::float8 * interval '1 minute'), 0) as wc,
+         coalesce(sum(span) filter (where reach >= at - span::float8 * interval '1 minute'), 0) as actc
     from sw where typ = 1 group by a
 ),
 hw as (
@@ -704,7 +704,7 @@ cm as (
 ),
 cme as (
   -- ep: the Account's covered weekly Points times this share of its Weighted tokens (est reads unfiltered rows).
-  select cm.*, case when est.awt > 0 then round(est.wc * cm.wt / est.awt, 2) end as ep
+  select cm.*, case when est.awt > 0 then round(est.wc * cm.wt / est.awt, 2) when cm.a is not null then 0 end as ep
     from cm left join est on est.a = cm.a
 ),
 ranked as (
@@ -721,7 +721,7 @@ prj as (
     from rr group by aid, project
 ),
 prj2 as (
-  select prj.*, case when est.awt > 0 then round(est.wc * prj.wt / est.awt, 2) end as ep
+  select prj.*, case when est.awt > 0 then round(est.wc * prj.wt / est.awt, 2) when prj.a is not null then 0 end as ep
     from prj left join est on est.a = prj.a
 ),
 mdl as (
@@ -732,7 +732,7 @@ mdl as (
     from rr group by aid, model
 ),
 mdl2 as (
-  select mdl.*, case when est.awt > 0 then round(est.wc * mdl.wt / est.awt, 2) end as ep
+  select mdl.*, case when est.awt > 0 then round(est.wc * mdl.wt / est.awt, 2) when mdl.a is not null then 0 end as ep
     from mdl left join est on est.a = mdl.a
 ),
 mch as (
@@ -746,7 +746,7 @@ mch as (
     left join public.claude_usage_machines mm2 on mm2.name = g.k
 ),
 mch2 as (
-  select mch.*, case when est.awt > 0 then round(est.wc * mch.wt / est.awt, 2) end as ep
+  select mch.*, case when est.awt > 0 then round(est.wc * mch.wt / est.awt, 2) when mch.a is not null then 0 end as ep
     from mch left join est on est.a = mch.a
 ),
 bg as (

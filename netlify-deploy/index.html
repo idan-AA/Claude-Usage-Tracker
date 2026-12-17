@@ -1526,8 +1526,8 @@ function convRowHtml(r, accs, C, cov) {
   return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
     "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
     '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
-    "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" +
-    convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + (convW(C) ? convNum(r.wt) + convEpCell(r, cov) : "") + "</tr>";
+    "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" + (convW(C) ? convNum(r.wt) + convEpCell(r, cov) : "") +
+    convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + "</tr>";
 }
 function convSortTh(key, label, sortable, tip) {
   const cur = INS.convSort === "tot" ? "tot" : "wt";
@@ -1539,9 +1539,9 @@ function convSortTh(key, label, sortable, tip) {
 function convHead(C, sortable) {
   const w = convW(C);
   return '<thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
+    (w ? convSortTh("wt", "Weighted tokens", sortable, convWtsTip(C)) + '<th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
     '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th>' +
-    (w ? convSortTh("tot", "Total", sortable) : '<th class="r">Total</th>') + '<th class="r">Largest context</th>' +
-    (w ? convSortTh("wt", "Weighted tokens", sortable, convWtsTip(C)) + '<th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") + "</tr></thead>";
+    (w ? convSortTh("tot", "Total", sortable) : '<th class="r">Total</th>') + '<th class="r">Largest context</th></tr></thead>';
 }
 /* one breakdown table: a clickable name, a share bar and the figures */
 function convBreakTable(list, kind, withCtx, noun, C) {
@@ -1571,7 +1571,7 @@ function convMixHtml(models, accs, W) {
     const x = list.find((y) => y.key === f.k);
     if (!x || !(x.tot > 0)) return "";
     const pct = x.tot / tot * 100;
-    let tip = f.label + ": " + Math.round(pct) + "% of reported tokens (" + fmtTok(x.tot) + ")" + (W ? "\nWeighted tokens " + fmtTok(x.wt) : "");
+    let tip = f.label + ": " + Math.round(pct) + "% of reported tokens (" + fmtTok(x.tot) + ")" + (W ? "\nWeighted tokens " + fmtTok(x.wt) + ". " + CONV_EST : "");
     if (withTip) tip += "\n" + convAgg(models.filter((y) => convFam(y.m) === f.k), (y) => y.m, (y) => y.m).map((y) => shortModel(y.key) + ": " + fmtTok(y.tot) + ", output " + fmtTok(y.out)).join("\n");
     return '<span style="width:' + pct + "%;background:" + f.col + '" data-tip="' + esc(tip) + '"></span>';
   }).join("") + "</div>";
@@ -1629,7 +1629,7 @@ function convHtml(d) {
   else inner = '<div class="tbl-wrap"><table class="tbl">' + convHead(src, true) + "<tbody>" + rows.slice(0, 20).map((r) => convRowHtml(r, accs, src, convCov(src))).join("") + "</tbody></table></div>" +
     (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "");
   let out = '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><div class="sub">' + (W
-    ? "Conversations reported by each Machine\'s Reporter, ranked by Weighted tokens (click Total to rank by total tokens). Weighted tokens and Est. Points are estimates: the provider does not publish how it converts tokens to Limit percent. Figures cover the part of each Conversation inside this range."
+    ? "Conversations reported by each Machine\'s Reporter, " + (sk === "tot" ? "ranked by total tokens (click Weighted tokens to rank by Weighted tokens)" : "ranked by Weighted tokens (click Total to rank by total tokens)") + ". Weighted tokens and Est. Points are estimates: the provider does not publish how it converts tokens to Limit percent. Figures cover the part of each Conversation inside this range."
     : "Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.") + "</div>" +
     note + inner + "</div>";
   if (C.v >= 2 && C.v < 3 && isAdmin()) {
@@ -1644,8 +1644,8 @@ function convHtml(d) {
       const w = Number(x.w) || 0, wc = Number(x.wc) || 0, wtk = Number(x.wt) || 0;
       const pct = w > 0 ? Math.round(wc / w * 100) : 0;
       const nm = x.a ? (accs.get(x.a) || {}).name || "Unnamed" : "Unnamed";
-      const pic = w <= 0 ? "No weekly Points measured in this range." : wtk <= 0 ? "No reports: its usage is a gap, not low usage." : wc >= 0.95 * w ? "Covered" : "Partial picture: " + r1(w - wc) + " weekly Points had no reports and are not spread over its Conversations.";
-      return "<tr><td>" + (x.a ? '<button class="acct-link" type="button" data-ins-acct="' + esc(x.a) + '">' + esc(nm) + "</button>" : esc(nm)) + '</td><td class="r">' + esc(r1(w)) + "</td><td>" + hbar(wc, w, pct + "%") + '</td><td class="r">' + esc(hrs(Number(x.actc) || 0) + " of " + hrs(Number(x.act) || 0)) + "</td>" + convNum(wtk) + "<td>" + esc(pic) + "</td></tr>";
+      const pic = w <= 0 ? "No weekly Points measured in this range." : wtk <= 0 ? "No reports: its usage is a gap, not low usage." : wc >= 0.95 * w ? "Covered" : "Partial: " + r1(w - wc) + " Points without reports";
+      return "<tr><td>" + (x.a ? '<button class="acct-link" type="button" data-ins-acct="' + esc(x.a) + '">' + esc(nm) + "</button>" : esc(nm)) + '</td><td class="r">' + esc(r1(w)) + "</td><td>" + hbar(wc, w, pct + "%") + '</td><td class="r">' + esc(hrs(Number(x.actc) || 0) + " of " + hrs(Number(x.act) || 0)) + "</td>" + convNum(wtk) + "<td" + (wtk > 0 && w > 0 && wc < 0.95 * w ? ' data-tip="' + esc("Partial picture: " + r1(w - wc) + " weekly Points had no reports and are not spread over its Conversations.") + '"' : "") + ">" + esc(pic) + "</td></tr>";
     }).join("");
     out += detSec("conv-cov", "Coverage of the reports", "How much of each Account's measured weekly Points in this range happened while one of its Machines was reporting (Conversation reports during its Active time). Points from Active time without reports are left out of the estimated Points, so a Machine that is not reporting shows here as a gap, not as low usage.",
       covRows.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Account</th><th class="r">Weekly Points</th><th>Covered</th><th class="r">Active time covered</th><th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th>Picture</th></tr></thead><tbody>' + covBody + "</tbody></table></div>" : "");
