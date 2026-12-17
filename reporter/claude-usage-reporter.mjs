@@ -18,6 +18,8 @@
 //   node claude-usage-reporter.mjs --dry-run [--transcript <path>] [--session-id <id>] [--cwd <dir>]
 //                                                        print exactly what would be sent, send nothing
 //   node claude-usage-reporter.mjs install --endpoint <url> --key <key> [--machine <name>] [--node <path>] [--no-check]
+//   node claude-usage-reporter.mjs backfill --since <YYYY-MM-DD> [--dry-run]
+//                                                        send every Conversation changed on or after that date, in batches
 //   node claude-usage-reporter.mjs --help
 //
 // Needs Node 18 or later. No dependencies. A hook run never writes to stdout, never fails and always exits 0.
@@ -50,6 +52,10 @@ Usage:
                                                         Print the exact report and send nothing.
   node claude-usage-reporter.mjs install --endpoint <url> --key <Reporter key> [--machine <name>] [--node <path>] [--no-check]
                                                         Add the Stop and SessionEnd hooks.
+  node claude-usage-reporter.mjs backfill --since <YYYY-MM-DD> [--dry-run]
+                                                        Send every Conversation whose transcript changed on or after that date
+                                                        (a date from 2025-01-01 to today), in batches, with progress. With
+                                                        --dry-run print each batch as one line of JSON and send nothing.
   node claude-usage-reporter.mjs --help                 Show this text.
 `;
 
@@ -74,7 +80,9 @@ function accountSettingsCandidates() {
 // ---------------------------------------------------------------- log (I-7)
 
 const LOG_CAP = 262144;
+let logSilenced = false; // backfill talks to the person and never writes the log
 function log(level, message) {
+  if (logSilenced) return;
   try {
     const dir = reporterDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -856,6 +864,8 @@ async function runInstall(values) {
   const config = { endpoint, key };
   const keepMachine = machine !== undefined ? machine : existing && typeof existing.machine === "string" && existing.machine ? existing.machine : undefined;
   if (keepMachine !== undefined) config.machine = keepMachine;
+  // The install time is written once and kept on later installs (I-9).
+  config.installedAt = existing && typeof existing.installedAt === "string" && !Number.isNaN(Date.parse(existing.installedAt)) ? existing.installedAt : new Date().toISOString();
   const cfgFile = configPath();
   fs.writeFileSync(cfgFile, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
   try { fs.chmodSync(cfgFile, 0o600); } catch { /* not supported on this system */ }
@@ -897,7 +907,130 @@ async function runInstall(values) {
   say(`  Command:  ${command}`);
   say(`See what would be sent, without sending: ${command} --dry-run --transcript <path to a .jsonl file under ${path.join(claudeDir(), "projects")}>`);
   say("Remove it by deleting the two hook entries that mention claude-usage-reporter.mjs and the usage-reporter folder.");
+  say(`Report past Conversations once: ${command} backfill --since <YYYY-MM-DD>`);
+  say(`Leave a folder out: ${command} opt-out add <folder>`);
   return 0;
+}
+
+// ---------------------------------------------------------------- backfill (D2, D9, D13, D15)
+
+// A real calendar date from 2025-01-01 to today (UTC), as UTC midnight in ms; null otherwise.
+function parseSince(since) {
+  if (typeof since !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(since)) return null;
+  const ms = Date.parse(since + "T00:00:00Z");
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== since) return null;
+  if (since < "2025-01-01" || since > new Date().toISOString().slice(0, 10)) return null;
+  return ms;
+}
+
+const sleepAsync = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Sends (or with dryRun only prints) every Conversation whose transcript changed on or after `since`, in batches. Talks to the
+// person directly and never writes the log. Returns the exit code. A dry run needs no config, takes no lock and writes nothing.
+async function runBackfill({ since, sinceMs, dryRun }) {
+  const out = (s) => process.stdout.write(s + "\n");
+  const err = (s) => process.stderr.write(s + "\n");
+  const say = dryRun ? err : out;
+  logSilenced = true;
+
+  const config = loadConfig();
+  if (!dryRun && !usableConfig(config)) { err(`No usable config at ${configPath()}. Run install first.`); return 1; }
+  if (!dryRun) {
+    const until = Date.now() + BACKFILL_LOCK_WAIT_MS;
+    let lock = acquireLock();
+    while (!lock && Date.now() < until) { await sleepAsync(250); lock = acquireLock(); }
+    if (!lock) { err("Another Reporter run is busy. Try again in a minute."); return 1; }
+    heldLock = lock;
+  }
+  try {
+    const state = loadState();
+    if (!dryRun) {
+      const lowered = typeof state.backfillSince === "number" ? Math.min(state.backfillSince, sinceMs) : sinceMs;
+      if (lowered !== state.backfillSince) { state.backfillSince = lowered; state.dirty = true; }
+    }
+    const ctx = makeContext(config);
+    const d = discoverTranscripts(projectsDir());
+    if (!d.ok) { err(`The projects folder cannot be read (${d.code}).`); return 1; }
+
+    const quietBefore = Date.now() - ACTIVE_MS;
+    const cands = [];
+    let upToDate = 0, active = 0;
+    for (const e of d.entries) {
+      if (isUpToDate(state, e.folder, e.id, conversationSignature(e))) { upToDate++; continue; }
+      if (!(e.mtimeMs >= sinceMs || stateValue(state, e.folder, e.id) !== undefined)) continue;
+      if (e.mtimeMs > quietBefore) { active++; continue; }
+      cands.push(e);
+    }
+    cands.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    say(`Found ${cands.length} transcripts to report (changed on or after ${since}); ${upToDate} already reported; ${active} in use right now (the hooks report those).`);
+
+    let batch = newBatch();
+    let k = 0, sent = 0, nothing = 0, leftOut = 0, unreadable = 0, withNotes = 0;
+    let saveFailed = false;
+    const save = () => { if (!dryRun && state.dirty && !saveState(state)) saveFailed = true; };
+
+    // Sends the open batch. Returns false when the run must stop.
+    const flush = async () => {
+      if (!batch.items.length) return true;
+      k++;
+      const n = batch.items.length;
+      if (dryRun) {
+        out(JSON.stringify({ action: "ingest", conversations: batch.items.map((i) => i.conversation) }));
+        err(`Batch ${k}: ${n} Conversations, ${batch.rows} rows (dry run, not sent).`);
+        sent += n;
+        return true;
+      }
+      const res = await postBatch(config.endpoint, config.key, { action: "ingest", conversations: batch.items.map((i) => i.conversation) }, BACKFILL_POST_TIMEOUT_MS);
+      const marked = markResult(state, batch, res);
+      save();
+      touchLock();
+      if (marked.ok) {
+        let c = {};
+        try { c = JSON.parse(res.text); } catch { c = {}; }
+        const num = (v) => (typeof v === "number" ? v : "?");
+        out(`Batch ${k}: ${n} Conversations, ${batch.rows} rows sent (inserted ${num(c.inserted)}, updated ${num(c.updated)}, unchanged ${num(c.unchanged)}).`);
+        sent += n;
+        return true;
+      }
+      if (marked.rejectedId) {
+        out(`Batch ${k}: the dashboard refused one Conversation (${oneLine(marked.message, 200)}); the others will be sent by the next run.`);
+        return true;
+      }
+      err(`Batch ${k} failed: ${res.status ? `HTTP ${res.status} ${oneLine(res.text, 200)}` : oneLine(res.error, 200)}. Nothing more was sent; run backfill again to continue.`);
+      return false;
+    };
+
+    let stopped = false;
+    for (const e of cands) {
+      let prep;
+      try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { unreadable++; touchLock(); continue; }
+      const sig = conversationSignature(e);
+      if (prep.notes.some((n) => n !== NO_EMAIL)) withNotes++;
+      if (!prep.conversation) {
+        if (prep.optedOut) leftOut++; else nothing++;
+        if (!dryRun) setStateValue(state, e.folder, e.id, sig + (prep.optedOut ? ":o" : ""));
+        touchLock();
+        continue;
+      }
+      const item = batchItem(e, sig, prep.conversation);
+      if (!addToBatch(batch, item, BACKFILL_BATCH)) {
+        if (!(await flush())) { stopped = true; break; }
+        batch = newBatch();
+        addToBatch(batch, item, BACKFILL_BATCH);
+      }
+      touchLock();
+    }
+    if (!stopped && !(await flush())) stopped = true;
+    if (stopped) { save(); return 1; }
+
+    if (!dryRun) { pruneState(state, d); save(); }
+    if (saveFailed) err("Warning: the progress could not be saved; a later run will redo some of this work.");
+    if (withNotes > 0) say(`${withNotes} Conversations had requests left out (dates out of range or Account not known); run --dry-run --transcript on one to see why.`);
+    say(`Done. ${sent} Conversations ${dryRun ? "would be sent" : "sent"} in ${k} batches; ${nothing} had nothing to send; ${leftOut} skipped (folders left out); ${active} in use right now; ${unreadable} could not be read.`);
+    return 0;
+  } finally {
+    releaseHeld();
+  }
 }
 
 // ---------------------------------------------------------------- command line (I-3)
@@ -915,6 +1048,7 @@ async function main() {
       options: {
         help: { type: "boolean" }, "dry-run": { type: "boolean" }, transcript: { type: "string" }, "session-id": { type: "string" }, cwd: { type: "string" },
         endpoint: { type: "string" }, key: { type: "string" }, machine: { type: "string" }, node: { type: "string" }, "no-check": { type: "boolean" },
+        since: { type: "string" },
       },
     });
   } catch { return usageError(); }
@@ -922,7 +1056,22 @@ async function main() {
   if (values.help) { process.stdout.write(USAGE); return; }
   const installFlags = ["endpoint", "key", "machine", "node", "no-check"].some((k) => k in values);
   const dryFlags = ["transcript", "session-id", "cwd"].some((k) => k in values);
-  if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== "install")) return usageError();
+  if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== "install" && positionals[0] !== "backfill")) return usageError();
+  if (positionals[0] === "backfill") {
+    // Only --since (required) and --dry-run go with backfill.
+    if (installFlags || dryFlags || values.since === undefined) return usageError();
+    const sinceMs = parseSince(values.since);
+    if (sinceMs === null) { process.stderr.write("--since must be a date from 2025-01-01 to today, like 2026-11-01.\n"); process.exitCode = 1; return; }
+    const crash = (err) => { process.stderr.write("Unexpected error: " + ((err && err.name) || "Error") + "\n"); releaseHeld(); process.exit(1); };
+    process.on("uncaughtException", crash);
+    process.on("unhandledRejection", crash);
+    const stop = () => { releaseHeld(); process.exit(130); };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    process.exitCode = await runBackfill({ since: values.since, sinceMs, dryRun: values["dry-run"] === true });
+    return; // not process.exit: lets piped stdout flush on Windows
+  }
+  if (values.since !== undefined) return usageError();
   if (positionals[0] === "install") {
     if (values["dry-run"] || dryFlags) return usageError();
     let code = 1;

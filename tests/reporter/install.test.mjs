@@ -32,7 +32,9 @@ const installArgs = (url, extra = []) => ["install", "--endpoint", url, "--key",
 test("I1 install adds both hooks, config, copy and backup without disturbing other settings", async (t) => {
   const { server, e } = await setup(t);
   const original = fs.readFileSync(settingsFile(e), "utf8");
+  const startedAt = Date.now();
   const r = await runReporter(installArgs(server.url), { env: e.env });
+  const endedAt = Date.now();
   assert.equal(r.code, 0, r.stderr);
   assert.equal(server.requests.length, 1);
   assert.deepEqual(server.requests[0].body, { action: "ingest", conversations: [] });
@@ -55,7 +57,11 @@ test("I1 install adds both hooks, config, copy and backup without disturbing oth
     assert.equal(h.timeout, 30);
   }
   const cfgFile = path.join(reporterFolder(e), "config.json");
-  assert.deepEqual(readJson(cfgFile), { endpoint: server.url, key: TEST_KEY });
+  const { installedAt, ...cfgRest } = readJson(cfgFile);
+  assert.deepEqual(cfgRest, { endpoint: server.url, key: TEST_KEY });
+  const installedMs = Date.parse(installedAt);
+  assert.ok(!Number.isNaN(installedMs) && installedMs >= startedAt - 1000 && installedMs <= endedAt + 1000, "installedAt is the install time");
+  assert.deepEqual(Object.keys(readJson(cfgFile)), ["endpoint", "key", "installedAt"]);
   if (process.platform !== "win32") assert.equal(fs.statSync(cfgFile).mode & 0o777, 0o600);
   assert.ok(fs.readFileSync(target).equals(fs.readFileSync(SCRIPT)));
   assert.equal(fs.readFileSync(path.join(e.claudeDir, "settings.json.before-usage-reporter"), "utf8"), original);
@@ -68,7 +74,10 @@ test("I2 installing again changes nothing and keeps the first backup", async (t)
   const original = fs.readFileSync(settingsFile(e), "utf8");
   assert.equal((await runReporter(installArgs(server.url), { env: e.env })).code, 0);
   const first = fs.readFileSync(settingsFile(e), "utf8");
+  const installedFirst = readJson(path.join(reporterFolder(e), "config.json")).installedAt;
+  assert.ok(installedFirst);
   assert.equal((await runReporter(installArgs(server.url), { env: e.env })).code, 0);
+  assert.equal(readJson(path.join(reporterFolder(e), "config.json")).installedAt, installedFirst);
   assert.deepEqual(readJson(settingsFile(e)), JSON.parse(first));
   assert.equal(fs.readFileSync(path.join(e.claudeDir, "settings.json.before-usage-reporter"), "utf8"), original);
 });
@@ -171,10 +180,13 @@ test("I9 the Machine name is kept on a re-run and replaced when given", async (t
   const cfgFile = path.join(reporterFolder(e), "config.json");
   assert.equal((await runReporter(installArgs(server.url, ["--machine", "studio-pc"]), { env: e.env })).code, 0);
   assert.equal(readJson(cfgFile).machine, "studio-pc");
+  const installedAt = readJson(cfgFile).installedAt;
+  assert.ok(installedAt);
   assert.equal((await runReporter(installArgs(server.url), { env: e.env })).code, 0);
   assert.equal(readJson(cfgFile).machine, "studio-pc");
   assert.equal((await runReporter(installArgs(server.url, ["--machine", "lab-pc"]), { env: e.env })).code, 0);
   assert.equal(readJson(cfgFile).machine, "lab-pc");
+  assert.equal(readJson(cfgFile).installedAt, installedAt);
 });
 
 test("I10 a hooks.Stop that is not an array is refused and left alone", async (t) => {
@@ -217,4 +229,12 @@ test("install edge cases: BOM, odd groups kept, an older entry of ours replaced"
   assert.deepEqual(stop[2].hooks, [{ type: "command", command: "echo keep" }]);
   assert.match(stop[3].hooks[0].command, /usage-reporter\/claude-usage-reporter\.mjs"$/);
   assert.equal(JSON.stringify(stop).split("claude-usage-reporter.mjs").length - 1, 1);
+});
+
+test("I12 install prints how to report past Conversations and how to leave a folder out", async (t) => {
+  const { server, e } = await setup(t);
+  const r = await runReporter(installArgs(server.url), { env: e.env });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /backfill --since/);
+  assert.match(r.stdout, /opt-out add/);
 });
