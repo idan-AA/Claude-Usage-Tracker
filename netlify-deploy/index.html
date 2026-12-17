@@ -115,6 +115,7 @@ select.btn { padding-right: 8px; background: var(--surface); color: var(--text);
 .fill { height: 100%; border-radius: 999px; transition: width .5s ease; }
 .reset { font-size: 12px; color: var(--muted); min-height: 1em; }
 .limit { color: var(--bad); font-weight: 600; }
+.fc-soon { color: var(--warn-text); font-weight: 600; }
 .mtag { font-size: 11px; font-weight: 500; color: var(--muted); background: var(--surface-2); padding: 0 7px; border-radius: 999px; margin-left: 4px; white-space: nowrap; }
 .badge.personal { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
 .check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-size: 14px; }
@@ -700,9 +701,123 @@ function fiveHourReset(a) {
   const t = new Date(m.v.resets_at).getTime();
   return isNaN(t) ? null : t;
 }
+/* Weekly limit forecast. Pace = weekly points gained over the last FC_DAYS local days (today up to now),
+   per minute of time the account was tracked and not Blocked; that is points per Active hour times Active hours a day.
+   The page fetches the days in the background with the existing history action; the Insights forecast column reads the same result. */
+const FC_DAYS = 7, FC_MIN_ACT = 120, FC_MIN_POINTS = 5, FC_MIN_TRACKED = 1440, FC_STALE_MS = 3600000, FC_REFRESH_MS = 1800000;
+const FC = { key: null, at: 0, busy: false, err: false, rows: null };
+/* Pure: same inputs, same output (local days follow the runtime's time zone, which is the viewer's).
+   in:  { pct, resetsAt, now, fetchedAt, blocked, blockedUntil, days: [{ d: "YYYY-MM-DD", w, act, blk }] }, times in ms
+   out: { state: "blocked", until } | { state: "none", why: "stale" | "no_window" | "too_little", ... }
+        | { state: "eta", eta, ... } | { state: "after_reset", atReset, ... }
+        with points, activeMin, blockedMin, trackedMin (and perActiveHour, activeHoursPerDay once there is enough data) */
+function weeklyForecast(inp) {
+  const now = inp.now, pct = inp.pct, resetsAt = inp.resetsAt;
+  if (inp.blocked || (isNum(pct) && pct >= 100)) {
+    return { state: "blocked", until: inp.blockedUntil != null ? inp.blockedUntil : (isNum(pct) && pct >= 100 && isNum(resetsAt) ? resetsAt : null) };
+  }
+  if (!isNum(inp.fetchedAt) || now - inp.fetchedAt > FC_STALE_MS) return { state: "none", why: "stale" };
+  if (!isNum(pct) || !isNum(resetsAt) || resetsAt <= now) return { state: "none", why: "no_window" };
+  const keys = new Set(), today = localKey(new Date(now));
+  for (let i = 0; i < FC_DAYS; i++) { const t = new Date(now); t.setHours(0, 0, 0, 0); t.setDate(t.getDate() - i); keys.add(localKey(t)); }
+  let W = 0, A = 0, B = 0, T = 0;
+  const seen = new Set();
+  (inp.days || []).forEach((x) => {
+    if (!x || !keys.has(x.d) || seen.has(x.d)) return;
+    seen.add(x.d);
+    const s = new Date(x.d + "T00:00:00"), e = new Date(s);
+    e.setDate(e.getDate() + 1);
+    T += ((x.d === today ? now : e.getTime()) - s.getTime()) / 60000;
+    W += Number(x.w) || 0; A += Number(x.act) || 0; B += Number(x.blk) || 0;
+  });
+  const avail = T - B;
+  const stats = { points: W, activeMin: A, blockedMin: B, trackedMin: avail };
+  if (A < FC_MIN_ACT || W < FC_MIN_POINTS || avail < FC_MIN_TRACKED) return Object.assign({ state: "none", why: "too_little" }, stats);
+  const rate = W / avail; /* points per minute */
+  stats.perActiveHour = W / (A / 60);
+  stats.activeHoursPerDay = (A / 60) / (avail / 1440);
+  const eta = now + (100 - pct) / rate * 60000;
+  if (eta < resetsAt) return Object.assign({ state: "eta", eta }, stats);
+  return Object.assign({ state: "after_reset", atReset: pct + rate * (resetsAt - now) / 60000 }, stats);
+}
+/* the account's main weekly limit right now: Claude's all-models weekly, or Codex's own weekly window */
+function weeklyMeterOf(usage) {
+  if (!usage || typeof usage !== "object") return null;
+  if (Array.isArray(usage.codex_windows)) {
+    const w = usage.codex_windows.find((x) => x && x.bucket === "Codex" && x.minutes === 10080 && isNum(x.percent));
+    return w ? { key: w.key, p: w.percent, resetsAt: w.resets_at || null } : null;
+  }
+  const m = allMeters(usage).find((x) => x.key === "seven_day");
+  return m ? { key: m.key, p: m.v.utilization, resetsAt: m.v.resets_at || null } : null;
+}
+function forecastFor(a) {
+  if (!a) return { state: "none", why: "not_tracked" };
+  const wk = weeklyMeterOf(a.usage), av = avail(a);
+  const ready = FC.key === state.key && FC.rows != null;
+  const f = weeklyForecast({
+    pct: wk ? wk.p : null, resetsAt: wk && wk.resetsAt ? new Date(wk.resetsAt).getTime() : null, now: Date.now(),
+    fetchedAt: a.fetched_at && !a.error ? new Date(a.fetched_at).getTime() : null, blocked: av.limited, blockedUntil: av.until,
+    days: ready ? (FC.rows.get(a.id) || []) : []
+  });
+  if (!ready && f.state === "none" && f.why === "too_little") return { state: "none", why: FC.err ? "unavailable" : "loading" };
+  return f;
+}
+function fcTip(f) {
+  if (f.state === "none") return ({ too_little: "Too little activity in the last 7 days to forecast.", no_window: "No weekly limit window is running.",
+    stale: "No fresh usage data for this account.", loading: "Loading the forecast…", unavailable: "The forecast could not be loaded. It tries again every 30 minutes.",
+    not_tracked: "" })[f.why] || "";
+  if (f.state === "blocked") return "Blocked now, so there is no forecast.";
+  return "Based on the last 7 days: " + Math.round(f.points) + " weekly points in " + hrs(f.activeMin) + " of active time, about " +
+    (Math.round(f.activeHoursPerDay * 10) / 10) + " active hours a day" + (f.blockedMin > 0 ? ", not counting " + hrs(f.blockedMin) + " blocked" : "") + "." +
+    (f.state === "after_reset" ? " About " + Math.min(99, Math.round(f.atReset)) + "% by the reset." : "");
+}
+/* the line under the card's weekly meter; "" when there is nothing to show */
+function forecastLineHtml(a) {
+  const f = forecastFor(a);
+  if (f.state === "eta") return '<div class="reset fc-soon" title="' + esc(fcTip(f)) + '">Weekly limit at this pace: ' + esc(fmtClock(new Date(f.eta), true)) + " (in " + esc(relText(f.eta - Date.now())) + ")</div>";
+  if (f.state === "after_reset") return '<div class="reset" title="' + esc(fcTip(f)) + '">Weekly limit at this pace: not before the reset (about ' + Math.min(99, Math.round(f.atReset)) + "% by then)</div>";
+  return "";
+}
+/* the Insights "Reaches weekly limit" cell, for an account id from the report */
+function fcCellHtml(id) {
+  const f = forecastFor(state.accounts.find((x) => x.id === id));
+  const tip = fcTip(f);
+  const wrap = (cls, txt) => '<span' + (cls ? ' class="' + cls + '"' : "") + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(txt) + "</span>";
+  if (f.state === "eta") return wrap("fc-soon", fmtClock(new Date(f.eta), true));
+  if (f.state === "after_reset") return wrap("", "Not before reset");
+  if (f.state === "blocked") return wrap("", f.until != null ? "Blocked until " + fmtClock(new Date(f.until), true) : "Blocked");
+  return wrap("", "\u2013"); /* the same empty-cell mark the table already uses */
+}
+/* background fetch of the last FC_DAYS local days for every account; never toasts or signs out */
+async function loadForecast() {
+  if (FC.busy || state.key == null) return;
+  FC.busy = true;
+  const key = state.key;
+  let tz = "UTC";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) {}
+  try {
+    const d = await call("history", { days: FC_DAYS + 1, tz });
+    if (!d.report) throw new Error("no report");
+    const rows = new Map();
+    (Array.isArray(d.report.daily) ? d.report.daily : []).forEach((x) => {
+      if (!rows.has(x.a)) rows.set(x.a, []);
+      rows.get(x.a).push({ d: x.d, w: x.w, act: x.act, blk: x.blk });
+    });
+    FC.rows = rows; FC.err = false;
+  } catch (e) {
+    if (FC.key !== key) FC.rows = null;
+    FC.err = true;
+  } finally {
+    FC.busy = false; FC.key = key; FC.at = Date.now();
+  }
+  if (key !== state.key) return;
+  render();
+  /* redraw Insights only when it shows this range's report, not while it is loading or showing an error */
+  if (INS.open && INS.data && INS.data.days === Number($("insDays").value) && !$("insBody").querySelector(".dlg-busy, .dlg-err")) renderIns();
+}
 
 /* rendering */
-function meterHtml(m) {
+function meterHtml(m, extra) {
   const v = m.v;
   const hasPct = isNum(v.utilization);
   const p = hasPct ? v.utilization : 0;
@@ -720,7 +835,7 @@ function meterHtml(m) {
   if (m.noSession) resetEl = '<div class="reset">No active session</div>';
   else if (v.resets_at && !m.extra) resetEl = '<div class="reset" data-reset="' + esc(v.resets_at) + '">' + esc(resetText(v.resets_at)) + "</div>";
   return '<div class="meter ' + level(p) + '" data-mkey="' + esc(m.key) + '"><div class="meter-top"><span>' + esc(m.label) + tag + limit + '</span><span class="pc">' + esc(fmtPct(p)) +
-    '</span></div><div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + esc(w) + '" aria-label="' + esc(m.label) + '"><div class="fill" style="width:' + w + '%"></div></div>' + credits + resetEl + "</div>";
+    '</span></div><div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + esc(w) + '" aria-label="' + esc(m.label) + '"><div class="fill" style="width:' + w + '%"></div></div>' + credits + resetEl + (extra || "") + "</div>";
 }
 const PENCIL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
 
@@ -746,7 +861,8 @@ function sortedAccounts() {
 }
 function cardHtml(a) {
   const admin = isAdmin();
-  const meters = buildMeters(a.usage).map(meterHtml).join("");
+  const wkKey = (weeklyMeterOf(a.usage) || {}).key, fcLine = forecastLineHtml(a);
+  const meters = buildMeters(a.usage).map((m) => meterHtml(m, m.key === wkKey ? fcLine : "")).join("");
   const bd = hiddenSet().has("breakdown") ? "" : breakdownHtml(a.usage);
   let body;
   if (meters || bd) body = (meters ? '<div class="meters">' + meters + "</div>" : "") + bd;
@@ -860,6 +976,7 @@ async function load(force) {
     if (prefsTimer == null) state.prefs = data.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs) ? data.prefs : {};
     state.lastRefresh = Date.now();
     render();
+    if (FC.key !== state.key || Date.now() - FC.at > FC_REFRESH_MS) loadForecast();
   } catch (e) { handleErr(e); }
   finally {
     state.loading = false; rb.disabled = false; rb.textContent = "Refresh";
@@ -1443,6 +1560,14 @@ function recsHtml(c) {
   const more = c.rows.filter((r) => r.sugg === "more"), less = c.rows.filter((r) => r.sugg === "less" && !r.a.removed);
   more.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> needs more room. " + esc(r.why) + " Consider a bigger plan, a second seat, or moving some work to an account with room."));
   less.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> is underused. " + esc(r.why) + (r.a.cost != null ? " It costs " + esc(money(r.a.cost)) + "/month; a smaller plan or sharing it could save most of that." : " Consider a smaller plan or giving it to someone who hits limits.")));
+  const soon = c.rows.filter((r) => !r.a.removed).map((r) => ({ r, f: forecastFor(state.accounts.find((x) => x.id === r.a.id)) }))
+    .filter((x) => x.f.state === "eta").sort((x, y) => x.f.eta - y.f.eta);
+  if (soon.length === 1) out.push("At the current pace, <b>" + esc(soon[0].r.a.name) + "</b> will hit its weekly limit " + esc(fmtClock(new Date(soon[0].f.eta), true)) + ", before it resets. Move work to an account with room before then.");
+  else if (soon.length > 1) {
+    const named = soon.slice(0, 5).map((x) => "<b>" + esc(x.r.a.name) + "</b> (" + esc(fmtClock(new Date(x.f.eta), true)) + ")");
+    const list = soon.length > 5 ? named.join(", ") + " and " + (soon.length - 5) + " more" : named.slice(0, -1).join(", ") + " and " + named[named.length - 1];
+    out.push("At the current pace, " + list + " will hit their weekly limits before they reset. Move work to accounts with room before then.");
+  }
   const rb = c.rebalance;
   if (rb) out.push("Rebalance: in the week of " + esc(fmtDay(rb.weekStart)) + ", <b>" + esc(rb.from.name) + "</b> was blocked for " + esc(dur(rb.min)) + " while <b>" + esc(rb.to.name) + "</b> used only " + esc(fmtPct(rb.peak)) + " of its weekly limit. Moving work there would have kept both going.");
   if (c.unused != null && c.unused > 1) out.push("About <b>" + esc(money(c.unused)) + "</b> of subscription spend in this period went to capacity nobody used.");
@@ -1890,6 +2015,7 @@ function accountsHtml(c) {
       "<td>" + hbar(r.t.w, max, Math.round(acctShare(c, r)) + "%") + "</td>" +
       '<td class="r">' + (r.avgWk == null ? "–" : esc(fmtPct(r.avgWk))) + "</td>" +
       '<td class="r">' + (r.cur == null ? "–" : esc(fmtPct(r.cur))) + "</td>" +
+      "<td>" + fcCellHtml(r.a.id) + "</td>" +
       '<td class="r">' + esc(hrs(r.t.blk)) + "</td>" +
       (c.hasW ? '<td class="r">' + esc(hrs(r.t.blkw || 0)) + "</td>" : "") +
       '<td class="r">' + (c.has5h ? r.t.hs + " / " + r.t.hw : r.t.hw) + "</td>" +
@@ -1899,11 +2025,11 @@ function accountsHtml(c) {
       '<td class="r">' + esc(tr) + "</td>" +
       '<td><span class="sugg ' + r.sugg + '" title="' + esc(r.why) + '">' + icon[r.sugg] + label[r.sugg] + "</span></td></tr>";
   }).join("");
-  const cols = 8 + (c.hasW ? 1 : 0) + (model ? 1 : 0) + (c.has5h ? 2 : 0) + (showCost ? 1 : 0);
+  const cols = 9 + (c.hasW ? 1 : 0) + (model ? 1 : 0) + (c.has5h ? 2 : 0) + (showCost ? 1 : 0);
   const th = c.th;
   return '<div class="ins-sec"><h3>By account</h3><div class="sub">Click an account to see only its numbers. ' + (c.has5h ? "Limits hit = 5-hour / weekly. " : "") +
-    "Underused = under " + th.under + "% of the weekly limit on average; needs more = blocked " + th.moreH + "h or more a week" + (c.hasW ? " in working hours (" + esc(whLabel(c.wh)) + ")" : "") + ", or a weekly limit hit. Hover a suggestion for the reason.</div><div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr>" +
-    '<th>Account</th><th>Share of usage' + (c.byProv.length > 1 ? " (within its provider)" : "") + '</th><th class="r">Avg week</th><th class="r">This week</th><th class="r">Blocked</th>' + (c.hasW ? '<th class="r" title="Working hours: ' + esc(whLabel(c.wh)) + '">Blocked in working hours</th>' : "") + '<th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
+    "Underused = under " + th.under + "% of the weekly limit on average; needs more = blocked " + th.moreH + "h or more a week" + (c.hasW ? " in working hours (" + esc(whLabel(c.wh)) + ")" : "") + ", or a weekly limit hit. Hover a suggestion for the reason. Reaches weekly limit: when the weekly limit is expected to hit 100% at the pace of the last 7 days; hover it for the numbers.</div><div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr>" +
+    '<th>Account</th><th>Share of usage' + (c.byProv.length > 1 ? " (within its provider)" : "") + '</th><th class="r">Avg week</th><th class="r">This week</th><th>Reaches weekly limit</th><th class="r">Blocked</th>' + (c.hasW ? '<th class="r" title="Working hours: ' + esc(whLabel(c.wh)) + '">Blocked in working hours</th>' : "") + '<th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
     (model ? '<th class="r">' + esc(model.name) + " share</th>" : "") +
     (c.has5h ? '<th class="r">5-hour sessions</th><th class="r">To 5-hour limit</th>' : "") +
     (showCost ? '<th class="r">Cost/mo</th>' : "") + '<th class="r">Trend</th><th>Suggestion</th></tr></thead><tbody>' +

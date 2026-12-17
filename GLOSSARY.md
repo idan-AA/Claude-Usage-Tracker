@@ -64,6 +64,10 @@ _Avoid_: Limited, capped, throttled
 Time during which an **Account**'s **Session limit** or **Weekly limit** went up. Not the same as **Working hours**.
 _Avoid_: Busy time
 
+**Forecast**:
+When an **Account** is expected to reach 100% of its **Weekly limit**, at the pace of its last 7 days, if that happens before its **Limit window** ends.
+_Avoid_: Prediction, ETA, projection
+
 **Insights**:
 The view that turns usage history into findings, figures and **Suggestions** for any range, **Team** or **Account**.
 _Avoid_: Statistics, stats, history, analytics
