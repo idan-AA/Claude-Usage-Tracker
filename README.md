@@ -106,6 +106,59 @@ A good answer is `{"ok":true,"conversations":1,"rows":1,"inserted":1,"updated":0
 
 **Matching Accounts.** Reports are matched to Claude Accounts by email, ignoring capital letters, when Insights is read. A report for a Personal account is shown only with the owner key. So is a report for an email that matches no current Claude Account, including the email of a removed Account. Those reports are left out of all totals for the other keys.
 
+## Setting up the Reporter on a Machine
+
+The Reporter is one Node script that runs as two Claude Code hooks: after each turn (Stop) and when a Conversation ends (SessionEnd). Each time, it sends the report of the current Conversation. Reporting older Conversations, leaving a folder out, and reading sub-agent transcript files are not yet built.
+
+**You need.** Node 18 or later on the PATH that Claude Code uses (check with `node --version`), Claude Code signed in, your function URL, and your Reporter key (`select reporter_key from claude_usage_config;`).
+
+**Install.** From a copy of this repository:
+
+```
+node reporter/claude-usage-reporter.mjs install \
+  --endpoint "https://<project>.supabase.co/functions/v1/claude-usage" \
+  --key "$REPORTER_KEY" \
+  --machine "office-pc"
+```
+
+- `--endpoint` is your function URL. `--key` is your Reporter key.
+- `--machine` is optional. Without it the Machine is named after the computer's hostname. Running install again keeps the name you set earlier.
+- `--node <path>` is optional. Use it when Claude Code cannot find `node`. The hook then runs that Node instead.
+- `--no-check` skips the key check.
+
+Install does this:
+
+1. Checks the key by sending an empty report. A wrong key stops it and changes nothing.
+2. Copies the script to `~/.claude/usage-reporter/`.
+3. Writes `config.json` there. It holds the key, and only you can read it where the system allows.
+4. Adds a Stop hook and a SessionEnd hook to `~/.claude/settings.json`. Your other settings and hooks are not touched.
+5. Saves `settings.json.before-usage-reporter` the first time, as a backup.
+
+Running install again is safe. It updates the endpoint and key, and never adds the hooks twice. If `CLAUDE_CONFIG_DIR` is set, that folder is used instead of `~/.claude`.
+
+**Check it.** Finish a turn in Claude Code, then open Insights. To see exactly what would be sent, without sending anything:
+
+```
+node ~/.claude/usage-reporter/claude-usage-reporter.mjs --dry-run --transcript <path to a .jsonl file under ~/.claude/projects/>
+```
+
+**When something goes wrong.** The Reporter never stops or slows Claude Code. It gives up after 5 seconds and always ends as a success as far as Claude Code can tell. Problems, and each successful send, are written to `~/.claude/usage-reporter/reporter.log`. The log is kept under about 256 KB, and the earlier part moves to `reporter.log.old`.
+
+**What is sent.**
+
+- The Conversation id.
+- The Account email.
+- The Project, as a folder name only: the git repository's folder name, or for a git worktree the main repository's folder name, or else the folder's own name. Never a path.
+- The Machine name.
+- The Claude Code version.
+- For each UTC day, model and agent kind: the number of requests, fresh input, cache-write, cache-read and output tokens, the largest context in one request, the number of tool calls and how many returned an error, and the first and last request time.
+
+**What is never sent.** Prompt text, replies, thinking, tool input, tool output, file names, file contents, folder paths, the git branch, and costs. Each report is cumulative, so sending it again changes nothing.
+
+**Removing it.** Delete the Stop and SessionEnd entries whose command mentions `claude-usage-reporter.mjs` from `~/.claude/settings.json`. If nothing else in that file has changed since, you can restore `settings.json.before-usage-reporter` instead. Then delete the `~/.claude/usage-reporter` folder.
+
+**Testing the Reporter.** No Docker needed. Run `node --test tests/reporter/`. The tests use small made-up transcripts and a local test server, and never read your own `~/.claude`.
+
 ## Deploying
 
 Deploy in this order: the database script, then the function, then the page. The banner at the top of the page says which one is missing.
