@@ -58,6 +58,19 @@ Before version 4 the product rows held each product's *share* of usage instead o
 
 1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor (then, once, the backfill above). It is the full schema: it creates the tables and history views, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.
-3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html` and `_headers` (security headers).
+3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html`, `insights-measures.js` (the **Insights** figures, loaded by the page) and `_headers` (security headers). Deploy all three together.
 
 `worker/server.mjs` is the earlier worker-based prototype. Nothing uses it any more and it can be deleted.
+
+## Testing the Insights figures
+
+The figures behind **Insights** live in `netlify-deploy/insights-measures.js`. The page loads that file; the **Team** and **Account** filters still run in the browser.
+
+Run the tests with `node --test tests/insights/` (Node 18 or newer, nothing to install).
+
+- The sample in `tests/insights/sample.json` is hand-made, with made-up names ("Account A", team "Design") and fake ids. It is never real data.
+- `tests/insights/expected.json` holds the figures for each sample scenario. It was captured from the page on `main` before the figures moved: `git show main:netlify-deploy/index.html > <tmp file>`, then `node tests/insights/capture.js --page <tmp file>`.
+- `node tests/insights/capture.js` (no flag) writes the same file from `insights-measures.js` instead. Add `--out <file>` to write somewhere else and compare.
+- Re-capture `expected.json` only in a ticket that intentionally changes a figure, and explain the changed figures in that ticket's PR. Never re-capture to make a failing move or refactor pass: a failing test means the figures changed.
+- If the move is redone on a changed page, capture from that page first with `--page`, then move the code and run the tests.
+- The tests run in the New York time zone on purpose: the figures use local days, so the expected output is only valid in one fixed zone. Both scripts set it at the top.
