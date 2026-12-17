@@ -46,6 +46,7 @@ const HOOK_READ_BUDGET_MS = 4000;
 const HOOK_SWEEP_STOP_MS = 8000; // no sweep read starts later than this after the process started
 const HOOK_DEADLINE_MS = 13500; // the sweep post must end by here (the watchdog fires at 15 s)
 const HOOK_READ_MAX_BYTES = 33554432;
+const HOOK_BIG_READ_START_MS = 2000; // a read over HOOK_READ_MAX_BYTES starts only as the first sweep read and no later than this
 const HOOK_BATCH = { conversations: 50, rows: 1000, chars: 500000 };
 const BACKFILL_BATCH = { conversations: 200, rows: 2000, chars: 900000 };
 const LOCK_STALE_MS = 90000;
@@ -66,6 +67,8 @@ function envLimit(name, fallback) {
 const maxTranscriptBytes = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_TRANSCRIPT_BYTES", MAX_TRANSCRIPT_BYTES);
 const maxSubFiles = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_SUB_FILES", MAX_SUB_FILES);
 const maxConversationBytes = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_MAX_CONVERSATION_BYTES", MAX_CONVERSATION_BYTES);
+const hookReadMaxBytes = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_HOOK_READ_MAX_BYTES", HOOK_READ_MAX_BYTES);
+const hookBigReadStartMs = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_HOOK_BIG_READ_START_MS", HOOK_BIG_READ_START_MS);
 const backfillPostTimeoutMs = () => envLimit("CLAUDE_USAGE_REPORTER_TEST_BACKFILL_TIMEOUT_MS", BACKFILL_POST_TIMEOUT_MS);
 
 const USAGE = `Claude usage Reporter
@@ -181,15 +184,16 @@ function readTranscript(filePath, agent, parentId = null) {
         // A message id links entries only when it does not join two different request ids.
         if (byMsg && (!rid || byMsg.requestId === null)) r = byMsg;
       }
-      // Copy marker (D2 for sub-agent files below). When Claude Code resumes or forks a Conversation it copies the earlier requests into the new file and
-      // marks every copied assistant entry: `requestSessionId` names the file the request came from, and often
+      // Copy marker. When Claude Code resumes or forks a Conversation it copies the earlier requests into the new file
+      // and marks every copied assistant entry: `requestSessionId` names the file the request came from, and often
       // `forkedFrom.sessionId` does too, both different from the entry's own `sessionId`. Confirmed by structure on real
       // transcripts: every copy carried the marker and no request made in its own file did. A marked request is counted only
       // in the file where it was made. Limit: a copy written by a Claude Code version that does not mark it is counted in
       // both Conversations, and if the original file was deleted before it was reported, those requests are never reported.
       // Sub-agent files carry no such marker. When Claude Code resumes a Conversation it copies the earlier Conversation's
-      // sub-agent files into the new folder and every entry keeps the earlier Conversation's sessionId (confirmed by structure:
-      // every copied file did). So in a sub-agent file an entry whose sessionId names another Conversation than the folder's is a copy.
+      // sub-agent files into the new folder and every entry keeps the earlier Conversation's sessionId (confirmed by
+      // structure: every copied file did). So in a sub-agent file an entry whose sessionId names another Conversation than
+      // the folder's is a copy.
       const entryCopied = (agent === "sub" && typeof parentId === "string" && parentId !== "" && typeof e.sessionId === "string" && e.sessionId !== "" && e.sessionId !== parentId)
         || (typeof e.requestSessionId === "string" && e.requestSessionId !== "" && e.requestSessionId !== e.sessionId)
         || (isObj(e.forkedFrom) && typeof e.forkedFrom.sessionId === "string" && e.forkedFrom.sessionId !== "" && e.forkedFrom.sessionId !== e.sessionId);
@@ -599,12 +603,13 @@ function currentEntry(transcriptPath, convId, st) {
   return withSub({ path: transcriptPath, folder, id, key, size: st.size, mtimeMs: st.mtimeMs }, sub);
 }
 
-// Reads the transcript and builds the Conversation. Throws only when the transcript cannot be read.
+// Reads the transcript and builds the Conversation. Throws when the transcript cannot be read or the Conversation cannot be built
+// from all its files; returns { id, subUnreadable: true } when the sub-agent folder cannot be listed.
 function prepare({ transcriptPath, sessionId, hookCwd, ctx }) {
   const id = conversationId(sessionId, transcriptPath);
   if (!id) return { id: null };
   const entry = currentEntry(transcriptPath, id, fs.statSync(transcriptPath));
-  if (!entry.sub.ok) throw new Error("sub-agent transcripts not readable");
+  if (!entry.sub.ok) return { id, subUnreadable: true };
   if (entryTooLarge(entry)) return { id, tooLarge: true };
   return prepareConversation({ id, files: conversationFiles(entry), hookCwd, ctx });
 }
@@ -651,7 +656,7 @@ const withSub = (entry, sub) => ({
   totalSize: entry.size + sub.files.reduce((n, x) => n + x.size, 0),
   latestMs: Math.max(entry.mtimeMs, ...sub.files.map((x) => x.mtimeMs)),
 });
-const parentIdOf = (entry) => path.basename(entry.path, ".jsonl");
+const parentIdOf = (entry) => entry.id; // the Conversation id (for the current Conversation: the one given, when the transcript is elsewhere)
 
 // Seam for sub-agent files: main transcripts, <dir>/<folder>/<id>.jsonl, each with its sub-agent files (see listSubAgentFiles).
 function discoverTranscripts(dir) {
@@ -958,7 +963,7 @@ function selectSweep({ ctx, state, config, d, curKey, curId }) {
   for (const e of d.entries) {
     if (e.key === curKey) continue;
     const sig = conversationSignature(e);
-    if (isUpToDate(state, e.folder, e.id, sig, ctx.accountsStamp)) continue;
+    if (e.sub.ok && isUpToDate(state, e.folder, e.id, sig, ctx.accountsStamp)) continue;
     if (stateValue(state, e.folder, e.id) === undefined && e.latestMs < base) continue;
     if (e.latestMs > quietBefore) continue;
     cands.push(e);
@@ -971,7 +976,9 @@ function selectSweep({ ctx, state, config, d, curKey, curId }) {
     if (!e.sub.ok) { left++; continue; }
     if (entryTooLarge(e)) { setStateValue(state, e.folder, e.id, conversationSignature(e) + ":u"); tooLarge++; continue; }
     if (Date.now() - sweepStart > HOOK_READ_BUDGET_MS || Date.now() - STARTED > HOOK_SWEEP_STOP_MS
-      || (bytesRead > 0 && bytesRead + e.totalSize > HOOK_READ_MAX_BYTES) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
+      || (bytesRead > 0 && bytesRead + e.totalSize > hookReadMaxBytes()) || batch.counted >= HOOK_BATCH.conversations) { left++; continue; }
+    // A read over the cap is only the first read of an early run: the watchdog cannot interrupt a synchronous read.
+    if (e.totalSize > hookReadMaxBytes() && (bytesRead > 0 || Date.now() - STARTED >= hookBigReadStartMs())) { left++; continue; }
     let prep;
     try { prep = prepareConversation({ id: e.id, files: conversationFiles(e), hookCwd: "", ctx }); } catch { left++; continue; }
     bytesRead += e.totalSize;
@@ -1100,6 +1107,10 @@ async function dryRun(values) {
     return 1;
   }
   if (!prep.id) { process.stderr.write("No valid Conversation id (give --session-id).\n"); return 1; }
+  if (prep.subUnreadable) {
+    process.stderr.write("Sub-agent transcripts of this Conversation could not be read; nothing would be sent.\n");
+    return 1;
+  }
   if (prep.tooLarge) {
     process.stderr.write("This Conversation is too large to read (over the Reporter's limits); nothing would be sent.\n");
     process.stdout.write(JSON.stringify(buildBody([]), null, 2) + "\n");
@@ -1294,7 +1305,7 @@ async function runBackfill({ since, sinceMs, dryRun }) {
     for (const e of d.entries) {
       // Refused (:r), no Account email known (:e) and too large (:u) entries are tried again: the person asked for it.
       const v = stateValue(state, e.folder, e.id), sig0 = conversationSignature(e);
-      if (v === sig0 || v === sig0 + ":o") { upToDate++; continue; }
+      if (e.sub.ok && (v === sig0 || v === sig0 + ":o")) { upToDate++; continue; }
       if (!(e.latestMs >= sinceMs || stateValue(state, e.folder, e.id) !== undefined)) continue;
       if (e.latestMs > quietBefore) { active++; continue; }
       cands.push(e);

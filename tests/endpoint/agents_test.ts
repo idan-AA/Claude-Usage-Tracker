@@ -124,6 +124,17 @@ function agentsOf(json: L, a: string | null): Record<string, L> {
   return out;
 }
 const top = (json: L, c: string): L => json.conversations.top.find((x: L) => x.c === c);
+/** Runs `fn` with hide names set to `on` (as admin) and restores the earlier value afterwards. */
+async function withHideNames(on: boolean, fn: () => Promise<void>): Promise<void> {
+  const prefs = (await post("list", {}, env.keys.admin)).json.prefs ?? {};
+  const was = prefs.hide_names === true;
+  try {
+    assertEquals((await post("set_hide_names", { on }, env.keys.admin)).status, 200);
+    await fn();
+  } finally {
+    assertEquals((await post("set_hide_names", { on: was }, env.keys.admin)).status, 200);
+  }
+}
 const sub3 = (t: L) => [n(t.stot), n(t.swt), n(t.sreq)];
 
 const MAIN_A = { a: "", ag: "main", n: 2, req: 3, in: 1200, cw: 0, cr: 0, out: 120, tot: 1320, wt: 1800, ep: 2.43 };
@@ -143,13 +154,16 @@ Deno.test("AG1 totals by agent kind for an Account", OPTS, async () => {
 
 Deno.test("AG2 each Conversation carries its sub-agent part", OPTS, async () => {
   await seed();
-  const j = (await history(env.keys.admin)).json;
-  const c1 = top(j, id("c1")), c2 = top(j, id("c2")), c3 = top(j, id("c3"));
+  // Narrow by this run's unique Projects so other runs' rows can never push these out of top.
+  const p1 = (await conv(env.keys.admin, { project: P1 })).json;
+  const p2 = (await conv(env.keys.admin, { project: P2 })).json;
+  const c1 = top(p1, id("c1")), c2 = top(p1, id("c2")), c3 = top(p2, id("c3"));
   assert(c1 && c2 && c3, "c1, c2 and c3 are in top");
   assertEquals([sub3(c1), c1.sub], [[11520, 1750, 3], true]);
   assertEquals([sub3(c2), c2.sub], [[0, 0, 0], false]);
   assertEquals([sub3(c3), c3.sub], [[2000, 150, 4], true]);
-  assertEquals(top(j, id("c4")), undefined, "the day 9 Conversation is outside the range");
+  assertEquals(top(p1, id("c4")), undefined, "the day 9 Conversation is outside the range");
+  const j = (await history(env.keys.admin)).json;
   for (const list of [j.conversations.top, j.conversations.big]) {
     for (const r of list) {
       for (const f of ["stot", "swt", "sreq"]) assertEquals(typeof r[f], "number", `${f} of ${r.c}`);
@@ -173,9 +187,15 @@ Deno.test("AG3 personal and unmatched rows are for the owner key only", OPTS, as
     const j = (await history(key)).json;
     assertEquals(Object.keys(agentsOf(j, s.P)), []);
     assert(j.conversations.agents.every((x: L) => x.a !== null), "no unmatched row");
-    const only = (await conv(key, { project: PU })).json;
-    assertEquals(only.conversations.agents.length, 0);
   }
+  // A viewer may only filter by a real Project name while hide names is off, so set it off explicitly.
+  await withHideNames(false, async () => {
+    for (const key of [env.keys.admin, env.keys.viewer]) {
+      const only = await conv(key, { project: PU });
+      assertEquals(only.status, 200, JSON.stringify(only.json));
+      assertEquals(only.json.conversations.agents.length, 0);
+    }
+  });
 });
 
 Deno.test("AG4 a Project filter narrows the totals", OPTS, async () => {
@@ -207,10 +227,7 @@ Deno.test("AG6 the two agent kinds add up to the models", OPTS, async () => {
 
 Deno.test("AG7 viewers with hide names get the figures and no names", OPTS, async () => {
   const s = await seed();
-  const prefs = (await post("list", {}, env.keys.admin)).json.prefs ?? {};
-  const was = prefs.hide_names === true;
-  try {
-    assertEquals((await post("set_hide_names", { on: true }, env.keys.admin)).status, 200);
+  await withHideNames(true, async () => {
     const admin = (await history(env.keys.admin)).json;
     const res = await history(env.keys.viewer);
     assertEquals(res.status, 200);
@@ -220,15 +237,17 @@ Deno.test("AG7 viewers with hide names get the figures and no names", OPTS, asyn
       assertEquals(Object.keys(x).sort(), ["a", "ag", "cr", "cw", "ep", "in", "n", "out", "req", "tot", "wt"]);
     }
     assertEquals(agentsOf(j, s.A), agentsOf(admin, s.A));
-    for (const c of ["c1", "c2", "c3"]) {
+    // Account A is created per run and holds only this run's Conversations (well under the 25 of top),
+    // so the viewer's history top lists c1, c2 and c3. The admin side is read by unique Project.
+    const adminP1 = (await conv(env.keys.admin, { project: P1 })).json;
+    const adminP2 = (await conv(env.keys.admin, { project: P2 })).json;
+    for (const [c, from] of [["c1", adminP1], ["c2", adminP1], ["c3", adminP2]] as [string, L][]) {
       const t = top(j, id(c));
       assert(t, `${c} in the viewer's top`);
       for (const f of ["stot", "swt", "sreq"]) assertEquals(typeof t[f], "number", `${f} of ${c}`);
-      assertEquals(sub3(t), sub3(top(admin, id(c))));
+      assertEquals(sub3(t), sub3(top(from, id(c))));
     }
-  } finally {
-    assertEquals((await post("set_hide_names", { on: was }, env.keys.admin)).status, 200);
-  }
+  });
 });
 
 Deno.test("AG8 the range decides which rows count", OPTS, async () => {

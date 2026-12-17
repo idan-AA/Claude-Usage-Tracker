@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import { execFileSync } from "node:child_process";
 import { runReporter, assertPost, readLog, makeTranscript, makeSubAgentTranscript, putTranscript, putSubAgent, setAge, readState, sweepEnv, runHookFor, postedIds } from "./helpers.mjs";
 
 const F = "C--work-project-one";
@@ -358,4 +360,122 @@ test("SA16 a sub-agent file whose entries say isSidechain false is still sub-age
   const c = convOf(server, "conv-a");
   assert.equal(row(c, "sub", SONNET).requests, 2);
   assert.equal(row(c, "main", SONNET), undefined);
+});
+
+test("SA17 a big sweep read happens only as the first read of an early run", async (t) => {
+  const make = async () => {
+    const { server, e } = await sweepEnv(t);
+    const x = putMain(e, "conv-x", { n: 1 });
+    const a = putMain(e, "conv-a");
+    const s = putSub(e, "conv-a", "a1", 3);
+    const cap = String(fs.statSync(a).size + 1); // below the main plus sub-agent bytes
+    return { server, e, x, cap, total: fs.statSync(a).size + fs.statSync(s).size };
+  };
+  // (a) First read of an early run: read in spite of the cap.
+  {
+    const { server, e, x, cap } = await make();
+    await runHookFor({ ...e, env: { ...e.env, CLAUDE_USAGE_REPORTER_TEST_HOOK_READ_MAX_BYTES: cap } }, { transcript: x, cwd: cwdOf(e) });
+    assert.deepEqual(postedIds(server), [["conv-x"], ["conv-a"]]);
+    assert.equal(row(convOf(server, "conv-a"), "sub").requests, 3);
+  }
+  // (b) Started late: left for a later run, nothing changes in the state.
+  {
+    const { server, e, x, cap } = await make();
+    const env = { ...e.env, CLAUDE_USAGE_REPORTER_TEST_HOOK_READ_MAX_BYTES: cap, CLAUDE_USAGE_REPORTER_TEST_HOOK_BIG_READ_START_MS: "1" };
+    await runHookFor({ ...e, env }, { transcript: x, cwd: cwdOf(e) });
+    assert.deepEqual(postedIds(server), [["conv-x"]]);
+    assert.equal(readState(e).files[F]["conv-a"], undefined);
+    assert.match(readLog(e.env), /1 changed transcripts left for the next run/);
+    // (c) Backfill still sends it.
+    const b = await runReporter(["backfill", "--since", "2026-03-01"], { env });
+    assert.equal(b.code, 0);
+    assert.deepEqual(postedIds(server), [["conv-x"], ["conv-a"]]);
+  }
+});
+
+test("SA18 a transcript outside the projects folder: the Conversation id given is the parent of its sub-agents", async (t) => {
+  const { e } = await sweepEnv(t);
+  const dir = path.join(e.root, "transcripts");
+  fs.mkdirSync(path.join(dir, "other", "subagents"), { recursive: true });
+  const file = path.join(dir, "other.jsonl");
+  fs.writeFileSync(file, mainText(e, "conv-a"));
+  fs.writeFileSync(path.join(dir, "other", "subagents", "agent-a1.jsonl"), subText(e, "conv-a", "a1", 4));
+  const d = await dry(e, file, "conv-a");
+  assert.equal(row(d.conv, "sub", SONNET).requests, 4);
+  assert.doesNotMatch(d.stderr, /copied from an earlier Conversation/);
+});
+
+// Makes a file unreadable for the current user; returns the restore function, or null when that is not possible here.
+function denyRead(file) {
+  const user = os.userInfo().username;
+  const win = process.platform === "win32";
+  try {
+    if (win) execFileSync("icacls", [file, "/deny", `${user}:(R)`], { stdio: "ignore" });
+    else fs.chmodSync(file, 0);
+  } catch { return null; }
+  const restore = () => {
+    try {
+      if (win) execFileSync("icacls", [file, "/remove:d", user], { stdio: "ignore" });
+      else fs.chmodSync(file, 0o644);
+    } catch { /* nothing more to do */ }
+  };
+  try { fs.readFileSync(file); } catch { return restore; }
+  restore();
+  return null;
+}
+
+test("SA19 a sub-agent file that cannot be read keeps its Conversation from being sent in part", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const x = putMain(e, "conv-x", { n: 1 });
+  const a = putMain(e, "conv-a");
+  const sub = putSub(e, "conv-a", "a1", 3);
+  const restore = denyRead(sub);
+  if (!restore) { t.skip("cannot make a file unreadable here"); return; }
+  try {
+    // A sweep (hook run for another Conversation): not sent, no state for it.
+    await hook(e, x);
+    assert.deepEqual(postedIds(server), [["conv-x"]]);
+    assert.equal(readState(e).files[F]["conv-a"], undefined);
+    // As the current Conversation.
+    await hook(e, a);
+    assert.deepEqual(postedIds(server), [["conv-x"]]);
+    assert.match(readLog(e.env), /skipped: transcript not readable/);
+    // Backfill.
+    const b = await runReporter(["backfill", "--since", "2026-03-01"], { env: e.env });
+    assert.equal(b.code, 0);
+    assert.deepEqual(postedIds(server), [["conv-x"]]);
+    assert.match(b.stdout + b.stderr, /1 could not be read/);
+    assert.equal(readState(e).files[F]["conv-a"], undefined);
+  } finally { restore(); }
+  await hook(e, x);
+  assert.deepEqual(postedIds(server), [["conv-x"], ["conv-a"]]);
+  assert.equal(row(convOf(server, "conv-a"), "sub").requests, 3);
+});
+
+test("SA20 links are never followed: a linked folder in subagents, or in place of it", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const main = putMain(e, "conv-a");
+  putSub(e, "conv-a", "a1", 3);
+  const outside = path.join(e.root, "linked-folder");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, "agent-z9.jsonl"), subText(e, "conv-a", "z9", 5));
+  const type = process.platform === "win32" ? "junction" : "dir";
+  try { fs.symlinkSync(outside, path.join(e.claudeDir, "projects", F, "conv-a", "subagents", "wf"), type); } catch { t.skip("cannot create a link here"); return; }
+  await hook(e, main);
+  assertAll(server);
+  assert.equal(row(convOf(server, "conv-a"), "sub").requests, 3);
+
+  // A link in place of the subagents folder: the main-only report, no warning.
+  const second = await sweepEnv(t);
+  const main2 = putMain(second.e, "conv-b");
+  const dir = path.join(second.e.claudeDir, "projects", F, "conv-b");
+  fs.mkdirSync(dir, { recursive: true });
+  try { fs.symlinkSync(outside, path.join(dir, "subagents"), type); } catch { t.skip("cannot create a link here"); return; }
+  fs.writeFileSync(path.join(outside, "agent-z8.jsonl"), subText(second.e, "conv-b", "z8", 5));
+  await hook(second.e, main2);
+  assertAll(second.server);
+  const c = convOf(second.server, "conv-b");
+  assert.equal(row(c, "sub"), undefined);
+  assert.equal(row(c, "main").requests, 2);
+  assert.doesNotMatch(readLog(second.e.env), /warn/);
 });
