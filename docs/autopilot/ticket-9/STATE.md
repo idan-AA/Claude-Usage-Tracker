@@ -1,7 +1,7 @@
 # Autopilot state (ticket #9 only)
 Cycle: 1   Phase: PR (opened, waiting for owner review; not merged)
 Branch: autopilot/ticket-9-findings-csv   Base: autopilot/join-all-11 (fdb005a, PR #36)
-PRs: none yet
+PRs: https://github.com/idan-AA/Claude-Usage-Tracker/pull/37 (open, base autopilot/join-all-11)
 Review rounds this cycle: 2 (opus-reviewer PASS; code-review Standards and Spec; fixes by manager; fresh opus-reviewer re-check PASS)
 
 ## Wave ledger (current cycle)
