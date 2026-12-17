@@ -831,8 +831,8 @@ Deno.serve(async (req) => {
     const key = req.headers.get("x-dashboard-key") || "";
     const { dash, view, owner, pub } = await cfg();
     let role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : null;
-    // The Reporter key is read fresh, so replacing it takes effect at once on every isolate.
-    // only look up the Reporter key (a database read) when the presented key has the shape of one; generated keys are 48 hex characters
+    // The Reporter key is read fresh, so replacing it takes effect at once on every isolate. The read happens only for
+    // a key of 32 to 200 letters, digits or . _ ~ - (generated keys are 48 hex characters), so random wrong keys cost nothing.
     if (!role && key.length >= 32 && key.length <= 200 && /^[A-Za-z0-9._~-]+$/.test(key) && safeEq(key, await reporterKeyNow())) role = "reporter";
     if (!role && !key && pub) role = "viewer";
     if (!role) return json({ error: "Wrong dashboard key." }, 401);

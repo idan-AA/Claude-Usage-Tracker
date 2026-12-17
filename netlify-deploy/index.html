@@ -1653,7 +1653,7 @@ function convHtml(d) {
   let note = "";
   if (src.hidden_names === true || C.hidden_names === true) note += '<p class="note">Project and Machine names are hidden on view-only links.</p>';
   if (F) {
-    const lab = (F.kind === "pr" || F.kind === "mc") && /^(Project|Machine) [A-Z2-7]{6}$/.test(F.label || "") ? "<b>" + esc(F.label) + "</b>" : F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
+    const lab = (F.kind === "pr" || F.kind === "mc") && (src.hidden_names === true || C.hidden_names === true) ? "<b>" + esc(F.label) + "</b>" : F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
     note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
   }
   if (W) {
@@ -1848,7 +1848,7 @@ function renderIns() {
   if (!d.report.snapshots) {
     $("insBody").innerHTML = '<div class="ins-sec"><p class="empty-note">No history in this range yet. ' + (d.report.first_at ? "Tracking started " + esc(fmtWhen(d.report.first_at)) + "." :
       "Tracking starts once the database script has run and the function is deployed; a check runs every 5 minutes.") + "</p></div>" +
-      (d.conversations && d.conversations.top && d.conversations.top.length ? convHtml(d) : "");
+      (d.conversations ? convHtml(d) : "");
     return;
   }
   const c = computeIns(d);
@@ -2204,8 +2204,7 @@ $("machList").addEventListener("input", (ev) => {
       $("machStatus").textContent = "Saved";
       if (!$("costDlg").open && INS.open) { machDirty = false; loadIns(); }
     } catch (e) {
-      if (e && e.status === 401) { lock("Wrong key"); return; }
-      $("machStatus").textContent = (e && e.message) || "Something went wrong";
+      $("machStatus").textContent = machErr(e);
     }
   };
   machPending[k] = save;
@@ -2220,8 +2219,7 @@ $("hideNames").addEventListener("change", async () => {
     $("machStatus").textContent = "Saved";
   } catch (e) {
     box.checked = !on;
-    if (e && e.status === 401) { lock("Wrong key"); return; }
-    $("machStatus").textContent = (e && e.message) || "Something went wrong";
+    $("machStatus").textContent = machErr(e);
   } finally { box.disabled = false; }
 });
 $("costDlg").addEventListener("close", async () => {
