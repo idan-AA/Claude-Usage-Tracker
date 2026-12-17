@@ -67,6 +67,8 @@ function log(level, message) {
   } catch { /* logging must never fail the hook */ }
 }
 const oneLine = (s, n) => String(s).replace(/[\r\n\t]+/g, " ").slice(0, n);
+// An error's name and code only: messages can hold file paths or a snippet of the text being parsed.
+const errorLabel = (err) => oneLine(((err && err.name) || "Error") + (err && typeof err.code === "string" ? " " + err.code : ""), 100);
 
 // ---------------------------------------------------------------- reading a transcript (I-6)
 
@@ -85,7 +87,8 @@ const cutText = (s, n) => {
 // All parsing and the count-once rule live here. Throws only when the file cannot be read.
 function readTranscript(filePath, agent) {
   const text = fs.readFileSync(filePath, "utf8");
-  const byKey = new Map();
+  // One request, found by its request id or by its message id: some entries of a request may carry only the message id.
+  const byRequestId = new Map(), byMessageId = new Map(), all = [];
   const erroredToolUseIds = new Set();
   const owners = [];
   let firstCwd = "", version = "", badLines = 0, currentAccount = null, lineNo = 0, pos = 0;
@@ -109,12 +112,20 @@ function readTranscript(filePath, agent) {
       if (!isObj(m) || !isObj(m.usage) || typeof m.model !== "string" || m.model === "<synthetic>") continue;
       const at = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
       if (Number.isNaN(at)) continue;
-      const key = typeof e.requestId === "string" ? e.requestId : typeof m.id === "string" ? "m:" + m.id : "line:" + lineNo;
-      let r = byKey.get(key);
-      if (!r) {
-        r = { at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount };
-        byKey.set(key, r);
+      const rid = typeof e.requestId === "string" && e.requestId ? e.requestId : null;
+      const mid = typeof m.id === "string" && m.id ? m.id : null;
+      let r = rid ? byRequestId.get(rid) : undefined;
+      if (!r && mid) {
+        const byMsg = byMessageId.get(mid);
+        // A message id links entries only when it does not join two different request ids.
+        if (byMsg && (!rid || byMsg.requestId === null)) r = byMsg;
       }
+      if (!r) {
+        r = { at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
+        all.push(r);
+      }
+      if (rid && r.requestId === null) { r.requestId = rid; byRequestId.set(rid, r); }
+      if (mid && !byMessageId.has(mid)) byMessageId.set(mid, r);
       if (at < r.at) r.at = at;
       r.input = Math.max(r.input, tokenValue(m.usage.input_tokens));
       r.cache_write = Math.max(r.cache_write, tokenValue(m.usage.cache_creation_input_tokens));
@@ -130,7 +141,7 @@ function readTranscript(filePath, agent) {
       }
     }
   }
-  const requests = [...byKey.values()];
+  const requests = all.map(({ requestId, ...r }) => r);
   if (owners.length) for (const r of requests) if (r.accountUuid === null) r.accountUuid = owners[0];
   return { requests, erroredToolUseIds, owners, firstCwd, version, badLines };
 }
@@ -160,7 +171,10 @@ function resolveEmails(requests, accountSettings) {
     else if (isObj(ka) && Object.prototype.hasOwnProperty.call(ka, uuid)) entry = ka[uuid];
     return isObj(entry) && validEmail(entry.emailAddress) ? entry.emailAddress : null;
   };
-  for (const r of requests) r.email = known(r.accountUuid) || oauth;
+  const oauthUuid = isObj(s.oauthAccount) && typeof s.oauthAccount.accountUuid === "string" ? s.oauthAccount.accountUuid : null;
+  // The signed-in email stands in only when it is not known to be another Account than the one the transcript recorded.
+  const signedIn = (uuid) => (typeof uuid !== "string" || oauthUuid === null || oauthUuid === uuid ? oauth : null);
+  for (const r of requests) r.email = known(r.accountUuid) || signedIn(r.accountUuid);
 }
 
 // ---------------------------------------------------------------- Project and Machine (M5, M6)
@@ -218,6 +232,13 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
   }
   if (skipped) notes.push(`${skipped} requests skipped (dated before 2025-01-01, after tomorrow, or in the future)`);
   if (!kept.length) return { conversation: null, notes };
+  // A request whose Account has no known email is left out rather than charged to another Account.
+  const noEmail = kept.filter((r) => !r.email).length;
+  if (noEmail === kept.length) { notes.push(NO_EMAIL); return { conversation: null, notes }; }
+  if (noEmail) {
+    notes.push(`${noEmail} requests skipped (their Account's email is not known on this Machine)`);
+    for (let i = kept.length - 1; i >= 0; i--) if (!kept[i].email) kept.splice(i, 1);
+  }
   kept.sort((a, b) => a.at - b.at);
 
   const groups = new Map();
@@ -347,8 +368,7 @@ async function hookRun() {
   const watchdog = setTimeout(() => { log("error", "unexpected: gave up after 15 s"); process.exit(0); }, 15000);
   watchdog.unref();
   const crash = (err) => {
-    const name = (err && err.name) || "Error";
-    log("error", "unexpected: " + name + (name === "SyntaxError" ? "" : " " + oneLine((err && err.message) || "", 200)));
+    log("error", "unexpected: " + errorLabel(err));
     process.exit(0);
   };
   process.on("uncaughtException", crash);
@@ -358,13 +378,13 @@ async function hookRun() {
   try { input = JSON.parse(await readStdin()); } catch { input = null; }
   if (!isObj(input)) { log("warn", "skipped: hook input is not JSON"); return; }
   const config = loadConfig();
-  if (!usableConfig(config)) { log("warn", `skipped: no usable config at ${configPath()} (run install)`); return; }
+  if (!usableConfig(config)) { log("warn", "skipped: no usable config (run install)"); return; }
   const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : "";
   let prep;
   try {
     prep = prepare({ transcriptPath, sessionId: input.session_id, hookCwd: input.cwd, config });
   } catch {
-    log("warn", `skipped: transcript not readable at ${transcriptPath}`);
+    log("warn", "skipped: transcript not readable");
     return;
   }
   if (!prep.id) { log("warn", "skipped: no valid Conversation id"); return; }
@@ -412,7 +432,7 @@ async function dryRun(values) {
   try {
     prep = prepare({ transcriptPath, sessionId, hookCwd, config });
   } catch {
-    process.stderr.write(`Transcript not readable at ${transcriptPath}\n`);
+    process.stderr.write("Transcript not readable (check the path given).\n");
     return 1;
   }
   if (!prep.id) { process.stderr.write("No valid Conversation id (give --session-id).\n"); return 1; }
@@ -575,7 +595,7 @@ async function main() {
   }
   if (dryFlags) return usageError();
   try { await hookRun(); } catch (err) {
-    log("error", "unexpected: " + ((err && err.name) || "Error") + ((err && err.name) === "SyntaxError" ? "" : " " + oneLine((err && err.message) || "", 200)));
+    log("error", "unexpected: " + errorLabel(err));
   }
   process.exit(0);
 }

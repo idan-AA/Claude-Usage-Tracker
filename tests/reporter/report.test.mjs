@@ -78,6 +78,33 @@ test("R3c a transcript without session-owner uses the signed-in email", async (t
   assert.equal(server.requests[0].body.conversations[0].email, "signed-in@example.test");
 });
 
+test("R3d a request whose recorded Account is unknown is not charged to the signed-in Account", async (t) => {
+  // Signed in as acc-9; the transcript ran on acc-1 (email unknown) and then acc-2 (known).
+  const { server, log } = await runHook(t, { sample: "accounts.jsonl", accountFile: "claude-other-signed-in.json" });
+  assert.equal(server.requests.length, 1);
+  assertPost(server.requests[0]);
+  const c = server.requests[0].body.conversations[0];
+  assert.equal(c.email, "second@example.test");
+  assert.deepEqual(c.rows.map((r) => [r.day, r.requests, "email" in r]), [["2026-03-15", 1, false]]);
+  assert.ok(log.includes("2 requests skipped (their Account's email is not known"), log);
+});
+
+test("R3e a transcript only on an unknown Account sends nothing", async (t) => {
+  const { server, log } = await runHook(t, { sample: "counting.jsonl", accountFile: "claude-other-signed-in.json" });
+  assert.equal(server.requests.length, 0);
+  assert.ok(log.includes("no Account email found"), log);
+});
+
+test("R1b a request counts once when its entries are interleaved or carry only the message id", async (t) => {
+  const { server } = await runHook(t, { sample: "interleaved.jsonl" });
+  assert.equal(server.requests.length, 1);
+  assertPost(server.requests[0]);
+  assert.deepEqual(server.requests[0].body.conversations[0].rows, [{
+    day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 4, input: 36, cache_write: 0, cache_read: 0, output: 110,
+    max_context: 20, tool_calls: 1, tool_errors: 0, first_at: "2026-03-14T10:00:00.000Z", last_at: "2026-03-14T10:00:20.000Z",
+  }]);
+});
+
 // Project: a folder name only, from the first cwd in the transcript.
 async function projectTest(t, setup, hookCwdFn) {
   // Build the folders in a temp root first, then run with the cwd they give.

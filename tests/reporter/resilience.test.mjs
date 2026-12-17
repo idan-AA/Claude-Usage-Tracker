@@ -8,6 +8,7 @@ import { closedPortUrl, assertPost, runHook, runReporter, hookInput, startServer
 function quiet(r) {
   assert.equal(r.code, 0);
   assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "");
   assert.ok(r.ms < 8000, "took " + r.ms + " ms");
 }
 
@@ -49,17 +50,19 @@ test("E5 no Account email means nothing is sent", async (t) => {
 });
 
 test("E6 no config file means nothing is sent", async (t) => {
-  const { r, server, log } = await runHook(t, { sample: "counting.jsonl", noConfig: true });
+  const { r, server, log, e } = await runHook(t, { sample: "counting.jsonl", noConfig: true });
   quiet(r);
   assert.equal(server.requests.length, 0);
   assert.ok(log.includes("no usable config"), log);
+  assert.ok(!log.includes(e.root), "log holds a full path: " + log);
 });
 
-test("E7 a missing transcript is logged", async (t) => {
-  const { r, server, log } = await runHook(t, { sample: "counting.jsonl", transcriptPath: path.join("missing-folder", "nope.jsonl") });
+test("E7 a missing transcript is logged without its path", async (t) => {
+  const { r, server, log } = await runHook(t, { sample: "counting.jsonl", transcriptPath: path.join("missing-folder", "secret-folder-name.jsonl") });
   quiet(r);
   assert.equal(server.requests.length, 0);
   assert.ok(log.includes("transcript not readable"), log);
+  assert.ok(!log.includes("secret-folder-name"), log);
 });
 
 test("E7b a transcript path that is a folder is logged", async (t) => {
