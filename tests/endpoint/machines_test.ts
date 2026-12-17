@@ -157,7 +157,7 @@ Deno.test("M5 rename a Machine", OPTS, async () => {
     assert(inTop(n, s1.id), "narrowing by the reported name still works");
     assertEquals(inTop(n, sa.id), undefined);
 
-    for (const bad of ["x".repeat(61), "a\u0007b", "a\u202eb", "a\u200bb", 42]) {
+    for (const bad of ["x".repeat(61), "a\u0007b", "a\u202eb", "a\u200bb", "a\u061cb", 42]) {
       assertEquals((await rename(env.keys.admin, MS, bad)).status, 400, JSON.stringify(bad));
     }
 
@@ -326,10 +326,11 @@ const putKeyBack = () => dbQuery("update claude_usage_config set reporter_key = 
 const sendReport = (key: string, id: string) => ingest([cv(env.shared.email, id, PS, MS, makeRow(at(2, 16)))], key);
 
 Deno.test("M10 replacing the key stops the old one at once", OPTS, async () => {
+  let k2 = "";
   try {
     const r = await post("rotate_reporter_key", {}, env.keys.admin);
     assertEquals(r.status, 200, JSON.stringify(r.json));
-    const k2: string = r.json.reporter_key;
+    k2 = r.json.reporter_key;
     assert(HEX48.test(k2), "48 hex characters");
     assertNotEquals(k2, env.keys.reporter);
     assertEquals((await sendReport(env.keys.reporter, "m10a")).status, 401);
@@ -339,6 +340,7 @@ Deno.test("M10 replacing the key stops the old one at once", OPTS, async () => {
     await putKeyBack();
   }
   assertEquals((await sendReport(env.keys.reporter, "m10c")).status, 200);
+  assertEquals((await sendReport(k2, "m10d")).status, 401);
 });
 
 Deno.test("M11 a key changed elsewhere works at once", OPTS, async () => {

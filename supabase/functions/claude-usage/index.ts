@@ -36,13 +36,13 @@ const b64 = (u: Uint8Array) => { let s = ""; for (const c of u) s += String.from
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (u: Uint8Array) => b64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; reporter: string; reporterCol: boolean; pub: boolean; at: number } | null = null;
+let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; reporterCol: boolean; pub: boolean; at: number } | null = null;
 async function cfg() {
   if (cfgCache && Date.now() - cfgCache.at < 60_000) return cfgCache;
   // select * so the function still works before the database script adds owner_key or reporter_key
   const { data, error } = await db.from("claude_usage_config").select("*").eq("id", 1).single();
   if (error || !data) throw new Error("config missing");
-  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", reporter: data.reporter_key || "", reporterCol: "reporter_key" in data, pub: !!data.public_view, at: Date.now() };
+  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", reporterCol: "reporter_key" in data, pub: !!data.public_view, at: Date.now() };
   return cfgCache;
 }
 type Role = "owner" | "admin" | "viewer" | "reporter";
@@ -796,7 +796,7 @@ async function machines(role: Role) {
   if (error || !data) throw new Error("Machines are not set up yet: run the database script again.");
   return { now: data.now, machines: Array.isArray(data.machines) ? data.machines : [] };
 }
-const BAD_NAME = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+const BAD_NAME = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{E0000}-\u{E007F}]/u;
 // Sets (or, when empty, clears) a Machine's display name. A Machine the caller cannot list is "unknown".
 async function renameMachine(body: any, role: Role) {
   const noMachine = "That Machine does not exist.";
@@ -832,7 +832,8 @@ Deno.serve(async (req) => {
     const { dash, view, owner, pub } = await cfg();
     let role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : null;
     // The Reporter key is read fresh, so replacing it takes effect at once on every isolate.
-    if (!role && key && safeEq(key, await reporterKeyNow())) role = "reporter";
+    // only look up the Reporter key (a database read) when the presented key has the shape of one; generated keys are 48 hex characters
+    if (!role && key.length >= 32 && key.length <= 200 && /^[A-Za-z0-9._~-]+$/.test(key) && safeEq(key, await reporterKeyNow())) role = "reporter";
     if (!role && !key && pub) role = "viewer";
     if (!role) return json({ error: "Wrong dashboard key." }, 401);
     const text = await req.text();

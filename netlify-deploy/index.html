@@ -1653,7 +1653,7 @@ function convHtml(d) {
   let note = "";
   if (src.hidden_names === true || C.hidden_names === true) note += '<p class="note">Project and Machine names are hidden on view-only links.</p>';
   if (F) {
-    const lab = F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
+    const lab = (F.kind === "pr" || F.kind === "mc") && /^(Project|Machine) [A-Z2-7]{6}$/.test(F.label || "") ? "<b>" + esc(F.label) + "</b>" : F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
     note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
   }
   if (W) {
@@ -2078,6 +2078,9 @@ const MACH_REPO = "https://github.com/idan-AA/Claude-Usage-Tracker";
 const MACH_STALE_DAYS = 3;
 let machKeyVal = "", machShown = false, machArmed = false, machArmTimer = null, machDirty = false, machSeq = 0;
 const machTimers = Object.create(null);
+const machPending = Object.create(null);
+const MACH_KEY_SAFE = /^[A-Za-z0-9._~-]+$/;
+const MACH_KEY_UNSAFE_MSG = "This Reporter key has characters that are not safe in a command. Replace the key to get a safe one.";
 const machInfo = { now: null, owner: false, by: new Map() };
 function machCmdText(endpoint, key) {
   return ["git clone " + MACH_REPO, "cd Claude-Usage-Tracker", 'node reporter/claude-usage-reporter.mjs install --endpoint "' + endpoint + '" --key "' + key + '"'].join("\n");
@@ -2116,11 +2119,12 @@ function machDisarm() {
 function machPaint() {
   $("machKey").type = machShown ? "text" : "password";
   $("machKey").value = machKeyVal;
-  $("machCmd").value = machCmdText(API, machShown ? machKeyVal : "********");
+  const unsafe = !!machKeyVal && !MACH_KEY_SAFE.test(machKeyVal);
+  $("machCmd").value = unsafe ? MACH_KEY_UNSAFE_MSG : machCmdText(API, machShown ? machKeyVal : "********");
   $("machKeyShow").textContent = machShown ? "Hide key" : "Show key";
   $("machKeyShow").setAttribute("aria-pressed", String(machShown));
   const none = !machKeyVal;
-  $("machKeyShow").disabled = none; $("machKeyCopy").disabled = none; $("machKeyNew").disabled = none; $("machCmdCopy").disabled = none;
+  $("machKeyShow").disabled = none; $("machKeyCopy").disabled = none; $("machKeyNew").disabled = none; $("machCmdCopy").disabled = none || unsafe;
 }
 function machErr(e) {
   if (e && e.status === 401) { lock("Wrong key"); return ""; }
@@ -2155,6 +2159,7 @@ $("machKeyCopy").addEventListener("click", () => {
   else fallback();
 });
 $("machCmdCopy").addEventListener("click", () => {
+  if (machKeyVal && !MACH_KEY_SAFE.test(machKeyVal)) return;
   const txt = machCmdText(API, machKeyVal);
   const fallback = () => { $("machCmd").value = txt; $("machCmd").focus(); $("machCmd").select(); $("machStatus").textContent = "Press Ctrl+C / Cmd+C to copy"; };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => { $("machStatus").textContent = "Command copied"; }, fallback);
@@ -2169,9 +2174,11 @@ $("machKeyNew").addEventListener("click", async () => {
   }
   machDisarm();
   $("machKeyNew").disabled = true; $("machStatus").textContent = "Making a new key…";
+  const seq = machSeq;
   try {
     const r = await call("rotate_reporter_key", {});
     if (!r.reporter_key) throw new Error("No key returned");
+    if (seq !== machSeq || !$("costDlg").open) return;
     machKeyVal = String(r.reporter_key);
     $("machStatus").textContent = "New key ready. The old key stopped working: run the setup command again on every Machine.";
   } catch (e) { $("machStatus").textContent = ""; handleErr(e); }
@@ -2185,7 +2192,8 @@ $("machList").addEventListener("input", (ev) => {
   const k = row.getAttribute("data-mach");
   clearTimeout(machTimers[k]);
   $("machStatus").textContent = "Saving…";
-  machTimers[k] = setTimeout(async () => {
+  const save = async () => {
+    delete machPending[k];
     try {
       const r = await call("rename_machine", { name: k, display_name: inp.value });
       const m = machInfo.by.get(k);
@@ -2194,11 +2202,14 @@ $("machList").addEventListener("input", (ev) => {
       if (left && m) left.innerHTML = machLeftHtml(m, machInfo.now, machInfo.owner);
       machDirty = true;
       $("machStatus").textContent = "Saved";
+      if (!$("costDlg").open && INS.open) { machDirty = false; loadIns(); }
     } catch (e) {
       if (e && e.status === 401) { lock("Wrong key"); return; }
       $("machStatus").textContent = (e && e.message) || "Something went wrong";
     }
-  }, 600);
+  };
+  machPending[k] = save;
+  machTimers[k] = setTimeout(save, 600);
 });
 $("hideNames").addEventListener("change", async () => {
   const box = $("hideNames"), on = box.checked;
@@ -2213,9 +2224,12 @@ $("hideNames").addEventListener("change", async () => {
     $("machStatus").textContent = (e && e.message) || "Something went wrong";
   } finally { box.disabled = false; }
 });
-$("costDlg").addEventListener("close", () => {
+$("costDlg").addEventListener("close", async () => {
   machSeq++;
   machKeyVal = ""; machShown = false; machDisarm(); machPaint();
+  /* run any rename still waiting on its 600 ms timer, then refresh Insights */
+  const saves = Object.keys(machPending).map((k) => { clearTimeout(machTimers[k]); return machPending[k](); });
+  await Promise.allSettled(saves);
   if (machDirty && INS.open) { machDirty = false; loadIns(); }
 });
 $("insBody").addEventListener("click", (ev) => {
