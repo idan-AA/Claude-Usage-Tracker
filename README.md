@@ -122,7 +122,7 @@ The tests need Docker, the Supabase CLI (use a current version) and Node (for `n
 
 Without Docker, run the DB-free tests of the function's Limits: `npx -y deno@2.1.4 test --allow-env --allow-read tests/unit/`. They use hand-made provider responses in `tests/fixtures/` and never touch a database or the network.
 
-The steps below need Docker.
+Steps 1 to 4, 6 and 7 need Docker.
 
 1. Run `supabase start`. `supabase/config.toml` turns off automatic migrations and seeding, so the local database starts empty and no scheduled job is created. Right after it starts, run `select jobname from cron.job;` against the local database (port 54322). If `claude-usage-snapshot` is listed, stop: an old CLI applied the migrations and that job would call the hosted function. An error saying `cron.job` does not exist is the good outcome: nothing has run yet.
 2. In a second terminal, run `supabase functions serve claude-usage --no-verify-jwt`.

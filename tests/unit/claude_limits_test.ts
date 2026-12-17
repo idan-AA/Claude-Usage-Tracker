@@ -82,6 +82,20 @@ Deno.test("U7 unknown names are absent", () => {
 
 Deno.test("U8 a Model limit sent in two forms appears once", () => {
   assertEquals(keys("model_dup"), ["five_hour", "seven_day", "scoped:Fable"]);
+  // The match ignores case, and the old-style oauth_apps key names the Model limit "Apps".
+  const both = {
+    five_hour: { utilization: 10, resets_at: T.S },
+    seven_day: { utilization: 50, resets_at: T.W },
+    seven_day_fable: { utilization: 45, resets_at: T.W },
+    seven_day_oauth_apps: { utilization: 20, resets_at: T.W },
+    limits: [
+      { kind: "weekly_scoped", scope: { model: { display_name: "FABLE" } }, percent: 45, resets_at: T.W },
+      { kind: "weekly_scoped", scope: { surface: "Apps" }, percent: 20, resets_at: T.W },
+    ],
+  };
+  const want = ["five_hour", "seven_day", "scoped:FABLE", "scoped:Apps"];
+  assertEquals(fn.claudeCard(both, true).limits.map((r) => r.key), want);
+  assertEquals(fn.meterRows(both).map((r) => r.key), want);
 });
 
 Deno.test("U9 no Session limit gives a card-only placeholder row", () => {

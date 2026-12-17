@@ -409,11 +409,11 @@ function claudeRows(usage: any): ClaudeRow[] {
     const s = l && l.scope && typeof l.scope === "object" ? l.scope : {};
     return String(s.model?.display_name || s.surface?.display_name || (typeof s.surface === "string" ? s.surface : "") || "");
   };
-  // A Model limit that arrives both as an old-style seven_day_<model> field and as a scoped Limit is kept once, as the scoped one.
+  // A Model limit that arrives both as an old-style seven_day_<model> field and in the limits list is kept once, as the one from the limits list.
   const scopedNames = new Set<string>();
   for (const l of limits) {
     if (!l || typeof l !== "object" || l.kind !== "weekly_scoped") continue;
-    if (isNum(l.percent_precise) ? true : isNum(l.percent)) scopedNames.add((scopeName(l) || "Scoped").toLowerCase());
+    if (isNum(l.percent_precise) || isNum(l.percent)) scopedNames.add((scopeName(l) || "Scoped").toLowerCase());
   }
   for (const [k, v] of Object.entries(usage)) {
     // Only the documented limits: the response also carries unreleased fields under codenames (harbor_lantern, ...).
@@ -468,7 +468,7 @@ function claudeRows(usage: any): ClaudeRow[] {
       out.push({ key: "extra_usage", label: "Extra usage", kind: "extra", percent: null, resets_at: null, facts, blocks: false, no_session: false, not_in_use: false, critical: false, card_only: true });
     }
   }
-  // Card only: with no Session limit the card still shows one, at 0% and marked "no active session".
+  // Card only: with no Session limit the card still shows one, at 0% with the no_session marker (the page writes "No active session").
   if (!out.some((r) => r.key === "five_hour")) {
     out.push({ key: "five_hour", label: "Session (5-hour)", kind: "session", percent: 0, resets_at: null, facts: {}, blocks: true, no_session: true, not_in_use: false, critical: false, card_only: true });
   }
@@ -490,7 +490,7 @@ export function meterRows(usage: any): Record<string, unknown>[] {
   return claudeRows(usage).filter((r) => !r.card_only).map((r) => ({ key: r.key, label: r.label, kind: r.kind, percent: r.percent, resets_at: r.resets_at, ...r.facts }));
 }
 // What a Claude account card shows, drawn from the same rows. Blocked counts only the Session limit and the Weekly limit:
-// a full Model limit or any other scoped Limit never makes an Account Blocked.
+// a full Model limit or any other Limit never makes an Account Blocked.
 export function claudeCard(usage: unknown, withCredits: boolean): ClaudeCard {
   const rank = (k: string) => k === "five_hour" ? 0 : k === "seven_day" ? 1 : k.startsWith("scoped:") ? 2 : k.startsWith("seven_day_") ? 3 : k.startsWith("limit:") ? 4 : k === "extra_usage" ? 5 : 4;
   const rows = claudeRows(usage)
@@ -525,7 +525,7 @@ export function claudeCard(usage: unknown, withCredits: boolean): ClaudeCard {
   const bd = (usage as any)?.seven_day_breakdown;
   const product_shares: ProductShare[] = (bd && Array.isArray(bd.rows) ? bd.rows : [])
     .filter((r: any) => r && typeof r === "object" && isNum(r.percent) && r.percent > 0)
-    .map((r: any) => ({ key: String(r.key || ""), label: String(r.display_name || r.key || "Other"), percent: r.percent as number }))
+    .map((r: any) => ({ key: String(r.key || ""), label: String(r.display_name || humanize(String(r.key || "Other"))), percent: r.percent as number }))
     .sort((a: ProductShare, b: ProductShare) => b.percent - a.percent);
   return { limits, availability, session_resets_at: five && !five.no_session ? five.resets_at : null, product_shares };
 }
