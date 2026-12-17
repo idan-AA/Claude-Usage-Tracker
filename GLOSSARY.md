@@ -94,6 +94,10 @@ _Avoid_: Repo, workspace, path
 How reported tokens split across models. Distinct from **Model share**, which is the provider's Fable-versus-other split of **Weekly limit** points.
 _Avoid_: Model breakdown, model share
 
+**Largest context**:
+The most input plus cache tokens sent in one request of a **Conversation**. Insights lists the **Conversations** whose largest context reached a mark the admin sets (150K tokens unless changed).
+_Avoid_: Context size, window
+
 **Weighted tokens**:
 One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count.
 _Avoid_: Cost, credits, score
