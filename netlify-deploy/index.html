@@ -1586,7 +1586,7 @@ function convHtml(d) {
   const bigs = (C.big || []).filter((r) => keep(r.a)).sort((x, y) => (Number(y.ctx) || 0) - (Number(x.ctx) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0));
   const bigN = sum((C.bigc || []).filter((x) => keep(x.a)), (x) => x.n);
   const admin = isAdmin();
-  const mark = admin ? '<div class="th-row"><label>Mark at <input class="field" type="number" min="1" max="10000" step="1" inputmode="numeric" data-conv-ctx value="' + esc(String(bigCtx / 1000)) + '" aria-label="Large context mark in thousands of tokens" autocomplete="off" data-1p-ignore data-lpignore="true"></label><span>thousand tokens, for everyone. Empty means 150.</span></div>' : "";
+  const mark = admin ? '<div class="th-row"><label for="convCtx">Mark at</label><input id="convCtx" class="field" type="number" min="1" max="10000" step="1" inputmode="numeric" data-conv-ctx value="' + esc(String(bigCtx / 1000)) + '" aria-label="Large context mark in thousands of tokens" autocomplete="off" data-1p-ignore data-lpignore="true"><span>thousand tokens, for everyone. Empty means 150.</span></div>' : "";
   const bigInner = (bigs.length
     ? '<div class="tbl-wrap"><table class="tbl">' + CONV_HEAD + "<tbody>" + bigs.slice(0, 20).map((r) => convRowHtml(r, accs)).join("") + "</tbody></table></div>" +
       (bigN > 20 ? '<p class="note">Showing 20 of ' + esc(bigN.toLocaleString()) + " Conversations.</p>" : "")
@@ -1804,13 +1804,19 @@ $("insBody").addEventListener("click", (ev) => {
 $("insBody").addEventListener("change", async (ev) => {
   const inp = ev.target.closest("[data-conv-ctx]");
   if (!inp || !isAdmin()) return;
+  const before = state.prefs.conv_large_ctx;
   if (String(inp.value).trim() === "") delete state.prefs.conv_large_ctx;
   else {
     const v = Math.round(Number(inp.value));
     if (!(v >= 1 && v <= 10000)) { toast("Enter a number from 1 to 10000 (thousands of tokens)."); return; }
     state.prefs.conv_large_ctx = v * 1000;
   }
-  await savePrefsNow();
+  try { await call("set_prefs", { prefs: Object.assign({}, state.prefs) }); }
+  catch (e) {
+    /* not saved: keep the old mark so a later save of other settings does not send this one */
+    if (before === undefined) delete state.prefs.conv_large_ctx; else state.prefs.conv_large_ctx = before;
+    handleErr(e);
+  }
   loadIns();
 });
 
