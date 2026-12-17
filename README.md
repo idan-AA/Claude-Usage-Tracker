@@ -112,6 +112,98 @@ A good answer is `{"ok":true,"conversations":1,"rows":1,"inserted":1,"updated":0
 
 **Matching Accounts.** Reports are matched to Claude Accounts by email, ignoring capital letters, when Insights is read. A report for a Personal account is shown only with the owner key. So is a report for an email that matches no current Claude Account, including the email of a removed Account. Those reports are left out of all totals for the other keys.
 
+## Setting up the Reporter on a Machine
+
+The Reporter is one Node script that runs as two Claude Code hooks: after each turn (Stop) and when a Conversation ends (SessionEnd). Each time, it sends the report of the current Conversation. Each run also catches up on other Conversations on this Machine whose transcript changed since they were last reported (for example one left open for days, or one that ran while the dashboard was unreachable). Past Conversations are sent once with `backfill`. A folder can be left out. Sub-agent transcript files are not read yet.
+
+**What to run, once.** Leave out any folder you do not want reported (optional), then install, then backfill. Each step is below.
+
+**You need.** Node 18 or later on the PATH that Claude Code uses (check with `node --version`), Claude Code signed in, your function URL, and your Reporter key (`select reporter_key from claude_usage_config;`).
+
+**Install.** From a copy of this repository:
+
+```
+node reporter/claude-usage-reporter.mjs install \
+  --endpoint "https://<project>.supabase.co/functions/v1/claude-usage" \
+  --key "$REPORTER_KEY" \
+  --machine "office-pc"
+```
+
+- `--endpoint` is your function URL. `--key` is your Reporter key.
+- `--machine` is optional. Without it the Machine is named after the computer's hostname. Running install again keeps the name you set earlier.
+- `--node <path>` is optional. Use it when Claude Code cannot find `node`. The hook then runs that Node instead.
+- `--no-check` skips the key check.
+
+Install does this:
+
+1. Checks the key by sending an empty report. A wrong key stops it and changes nothing.
+2. Copies the script to `~/.claude/usage-reporter/`.
+3. Writes `config.json` there. It holds the key, and only you can read it where the system allows.
+4. Adds a Stop hook and a SessionEnd hook to `~/.claude/settings.json`. Your other settings and hooks are not touched.
+5. Saves `settings.json.before-usage-reporter` the first time, as a backup.
+
+Running install again is safe. It updates the endpoint and key, and never adds the hooks twice. If `CLAUDE_CONFIG_DIR` is set, that folder is used instead of `~/.claude`.
+
+After updating the script (a new copy of this repository), run install again: the hooks run the copy in `~/.claude/usage-reporter/`. Install also records when the Reporter was first installed on this Machine; it keeps that time on later installs.
+
+**Upgrading from an earlier Reporter.** Run install again to copy the new script. If the earlier Reporter was already installed, install records the time of this install as the install time (the earlier one was not kept). Requests copied into resumed Conversations that the earlier Reporter already sent stay counted twice in Insights, because reports already sent cannot be taken back.
+
+**Leaving a folder out.** Do this before install and before a backfill: reports already sent stay in Insights.
+
+```
+node reporter/claude-usage-reporter.mjs opt-out add "C:/work/client-project"
+node reporter/claude-usage-reporter.mjs opt-out list
+node reporter/claude-usage-reporter.mjs opt-out remove "C:/work/client-project"
+```
+
+Every Conversation that ran in that folder or any folder below it is never reported: not after a turn, not when catching up, not in a backfill, and not in a dry run. Nothing about it is sent, not even its name. It also covers a git worktree of that repository and a Conversation that only moved into the folder partway. The list is kept on this Machine in `~/.claude/usage-reporter/opt-out.json` (it can name folders that no longer exist). Folder names are compared without regard to capital letters on Windows. Use the folder path Claude Code runs in (a symbolic link is not followed). If that file is damaged, the Reporter sends nothing at all until it is fixed or deleted. A Conversation whose transcript records no folder at all is treated as left out while any folder is on the list. `opt-out add` needs a folder. Removing a folder lets its Conversations be sent again: those changed since the Reporter was installed (or since the backfill date) at the next run, older ones by running `backfill` again.
+
+**Reporting past Conversations.** After install, once:
+
+```
+node ~/.claude/usage-reporter/claude-usage-reporter.mjs backfill --since 2026-11-01
+```
+
+This sends every Conversation whose transcript changed on or after that date (each one whole, all its days), in batches the dashboard accepts, and shows progress. Add `--dry-run` to print each batch (one line of JSON per batch) and send nothing. If it stops (no network, Ctrl+C), run it again: it continues where it stopped, and the hooks also finish what is left over time. `backfill` also tries again the Conversations that were refused or whose Account was not known before. Dates before 2025-01-01 are not accepted.
+
+**Catching up.** Each run (after every turn) also looks for other transcripts that changed and sends them in the same report, a limited number per run so Claude Code is never held up. A large backlog (for example after a long time offline) is worked off over the next turns. A transcript that has not changed is never read again, and a transcript over 256 MB is not read at all (the log counts how many were skipped). The Reporter keeps a small file `~/.claude/usage-reporter/state.json` with each transcript's size and time (a few hundred KB for thousands of transcripts). Deleting that file is safe: the next runs resend the same totals, which changes nothing. A transcript being written by another open window is left for a couple of minutes; that window reports it itself. Transcripts last changed before the Reporter was installed are sent only by `backfill`. To see exactly what the next run's catch-up would send, without sending anything or writing anything:
+
+```
+node ~/.claude/usage-reporter/claude-usage-reporter.mjs --dry-run --sweep
+```
+
+**Resumed Conversations.** When Claude Code resumes or forks a Conversation, it copies the earlier requests into the new transcript and marks them as copies. The Reporter counts each request once, in the Conversation where it was made. Copies from a Claude Code version that does not mark them would be counted in both. If the earlier transcript was deleted before it was ever reported, those requests are not reported.
+
+**Which Account is charged.** Each request is charged to the Account the transcript records at that point, so a Conversation that switched Accounts partway is split from the switch on. What cannot be known:
+
+- The email comes from Claude Code's local account list at the time of sending. A request on an Account this Machine no longer knows is left out (and counted in the log), never charged to another Account.
+- A transcript that records no Account at all (older Claude Code versions) is charged to the Account signed in now only for requests made after the Reporter was installed. Older ones are left out. `backfill` prints how many Conversations had such requests left out.
+- If two Accounts were used on the same UTC day, model and agent kind of one Conversation, that day's figures for that model all go to the Account used last.
+- A Conversation whose Account email was not known is sent once Claude Code knows that Account (the next run after the account settings change), or by `backfill`.
+
+**Check it.** Finish a turn in Claude Code, then open Insights. To see exactly what would be sent, without sending anything:
+
+```
+node ~/.claude/usage-reporter/claude-usage-reporter.mjs --dry-run --transcript <path to a .jsonl file under ~/.claude/projects/>
+```
+
+**When something goes wrong.** The Reporter never stops or slows Claude Code. Most runs take well under a second. The current Conversation is sent first, in its own report, with a 5 second limit. While catching up a large backlog a run can take up to about 14 seconds, and it always stops by 15 seconds. It always ends as a success as far as Claude Code can tell. While the dashboard does not accept reports (offline, or the key was replaced), a run does not catch up and only retries the current Conversation. Problems, and each successful send, are written to `~/.claude/usage-reporter/reporter.log`. The log is kept under about 256 KB, and the earlier part moves to `reporter.log.old`. Two runs at the same time never clash: one catches up, the other only reports its own Conversation.
+
+**What is sent.**
+
+- The Conversation id.
+- The Account email.
+- The Project, as a folder name only: the git repository's folder name, or for a git worktree the main repository's folder name, or else the folder's own name. Never a path.
+- The Machine name.
+- The Claude Code version.
+- For each UTC day, model and agent kind: the number of requests, fresh input, cache-write, cache-read and output tokens, the largest context in one request, the number of tool calls and how many returned an error, and the first and last request time.
+
+**What is never sent.** Prompt text, replies, thinking, tool input, tool output, file names, file contents, folder paths, the git branch, and costs. Nothing about a Conversation in a folder that is left out. Each report is cumulative, so sending it again changes nothing.
+
+**Removing it.** Delete the Stop and SessionEnd entries whose command mentions `claude-usage-reporter.mjs` from `~/.claude/settings.json`. If nothing else in that file has changed since, you can restore `settings.json.before-usage-reporter` instead. Then delete the `~/.claude/usage-reporter` folder. It also holds `state.json` and `opt-out.json`.
+
+**Testing the Reporter.** No Docker needed. Run `node --test tests/reporter/`. The tests use small made-up transcripts and a local test server, and never read your own `~/.claude`. The tests need Node 22.13 or later (they check every report against the function's own validation, using Node's built-in TypeScript type stripping); the Reporter itself runs on Node 18 or later. `node tests/reporter/perf-sweep.mjs` builds 5,000 made-up transcripts in a temp folder and times the catch-up (about 10 seconds).
+
 ## Deploying
 
 Deploy in this order: the database script, then the function, then the page. The banner at the top of the page says which one is missing. The function is now version 6 (Machines, the Reporter key in the page and hiding names): redeploy it and run the database script again.
