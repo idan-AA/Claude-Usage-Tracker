@@ -1455,6 +1455,94 @@ function fmtTok(n) {
   return r1(n / 1e9) + "B";
 }
 function shortModel(m) { return String(m == null ? "" : m).replace(/^claude-/, "").replace(/-\d{8}$/, ""); }
+const CONV_FAM = [{ k: "opus", label: "Opus", col: "var(--viz-2)" }, { k: "sonnet", label: "Sonnet", col: "var(--viz-1)" }, { k: "haiku", label: "Haiku", col: "var(--viz-3)" }, { k: "fable", label: "Fable", col: "var(--viz-5)" }, { k: "other", label: "Other", col: "var(--viz-4)" }];
+function convFam(m) {
+  const s = String(m == null ? "" : m).toLowerCase();
+  const f = ["opus", "sonnet", "haiku", "fable"].find((k) => s.indexOf(k) >= 0);
+  return f || "other";
+}
+function convAgg(list, keyOf, labelOf) {
+  const by = new Map();
+  list.forEach((r) => {
+    const k = keyOf(r);
+    let x = by.get(k);
+    if (!x) { x = { key: k, label: labelOf(r), n: 0, req: 0, in: 0, cw: 0, cr: 0, out: 0, tot: 0, ctx: 0 }; by.set(k, x); }
+    x.n += Number(r.n) || 0; x.req += Number(r.req) || 0; x.in += Number(r.in) || 0; x.cw += Number(r.cw) || 0;
+    x.cr += Number(r.cr) || 0; x.out += Number(r.out) || 0; x.tot += Number(r.tot) || 0;
+    x.ctx = Math.max(x.ctx, Number(r.ctx) || 0);
+  });
+  return Array.from(by.values()).sort((a, b) => b.tot - a.tot || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+function convBtn(kind, value, label) {
+  const F = INS.conv;
+  const on = !!F && F.kind === kind && F.value === value;
+  return '<button type="button" class="acct-link" data-conv-k="' + esc(kind) + '" data-conv-v="' + esc(value) + '" aria-pressed="' + (on ? "true" : "false") + '"' +
+    (on ? ' style="text-decoration:underline"' : "") + ">" + esc(label) + "</button>";
+}
+function convNum(n) { return '<td class="r" data-tip="' + esc(Number(n || 0).toLocaleString()) + '">' + esc(fmtTok(n)) + "</td>"; }
+function convRowHtml(r, accs) {
+  let who;
+  if (r.a) {
+    const nm = (accs.get(r.a) || {}).name || r.an || "Unnamed";
+    who = '<button class="acct-link" type="button" data-ins-acct="' + esc(r.a) + '">' + esc(nm) + "</button>" + (r.p ? '<div class="gone">Personal</div>' : "");
+  } else {
+    who = "Not connected" + (r.e ? '<div class="gone">' + esc(r.e) + "</div>" : "");
+  }
+  const ms = r.ms || [];
+  return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
+    "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
+    '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
+    "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" +
+    convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + "</tr>";
+}
+const CONV_HEAD = '<thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
+  '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th><th class="r">Total</th><th class="r">Largest context</th></tr></thead>';
+/* one breakdown table: a clickable name, a share bar and the figures */
+function convBreakTable(list, kind, withCtx, noun) {
+  if (!list.length) return "";
+  const all = sum(list, (x) => x.tot), max = Math.max(...list.map((x) => x.tot));
+  const body = list.slice(0, 15).map((x) => {
+    const pct = all > 0 ? Math.round(x.tot / all * 100) : 0;
+    const nm = x.label || (kind === "pr" ? "No Project" : "Unknown");
+    const lab = kind === "mc" && x.label !== x.key ? '<span data-tip="' + esc(x.key) + '">' + convBtn(kind, x.key, nm) + "</span>" : convBtn(kind, x.key, nm);
+    const tip = "Input " + Number(x.in).toLocaleString() + "\nCache writes " + Number(x.cw).toLocaleString() + "\nCache reads " + Number(x.cr).toLocaleString() + "\nOutput " + Number(x.out).toLocaleString();
+    return "<tr><td>" + lab + "</td><td>" + hbar(x.tot, max, pct + "%") + "</td>" + convNum(x.n) + convNum(x.req) + convNum(x.out) +
+      '<td class="r" data-tip="' + esc(tip) + '">' + esc(fmtTok(x.tot)) + "</td>" + (withCtx ? convNum(x.ctx) : "") + "</tr>";
+  }).join("");
+  return '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>' + (kind === "pr" ? "Project" : "Machine") + '</th><th>Share</th><th class="r">Conversations</th><th class="r">Requests</th><th class="r">Output</th><th class="r">Total</th>' +
+    (withCtx ? '<th class="r">Largest context</th>' : "") + "</tr></thead><tbody>" + body + "</tbody></table></div>" +
+    (list.length > 15 ? '<p class="note">Showing 15 of ' + esc(list.length.toLocaleString()) + " " + noun + ".</p>" : "");
+}
+function convMixHtml(models, accs) {
+  const total = sum(models, (x) => x.tot);
+  if (!(total > 0)) return "";
+  const byFam = convAgg(models, (x) => convFam(x.m), (x) => convFam(x.m));
+  const bar = (list, tot, withTip) => '<div class="mix">' + CONV_FAM.map((f) => {
+    const x = list.find((y) => y.key === f.k);
+    if (!x || !(x.tot > 0)) return "";
+    const pct = x.tot / tot * 100;
+    let tip = f.label + ": " + Math.round(pct) + "% of reported tokens (" + fmtTok(x.tot) + ")";
+    if (withTip) tip += "\n" + convAgg(models.filter((y) => convFam(y.m) === f.k), (y) => y.m, (y) => y.m).map((y) => shortModel(y.key) + ": " + fmtTok(y.tot) + ", output " + fmtTok(y.out)).join("\n");
+    return '<span style="width:' + pct + "%;background:" + f.col + '" data-tip="' + esc(tip) + '"></span>';
+  }).join("") + "</div>";
+  const F = INS.conv;
+  const legend = '<div class="legend">' + CONV_FAM.map((f) => {
+    const x = byFam.find((y) => y.key === f.k);
+    if (!x || !(x.tot > 0)) return "";
+    const on = !!F && F.kind === "fam" && F.value === f.k;
+    return '<button type="button" data-conv-k="fam" data-conv-v="' + esc(f.k) + '" aria-pressed="' + (on ? "true" : "false") + '" style="font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer' + (on ? ";text-decoration:underline" : "") + '"><i style="background:' + f.col + '"></i>' +
+      esc(f.label) + " " + Math.round(x.tot / total * 100) + "%</button>";
+  }).join("") + "</div>";
+  const per = convAgg(models, (x) => x.a || "", (x) => x.a || "").map((g) => {
+    const mine = models.filter((x) => (x.a || "") === g.key);
+    const fams = convAgg(mine, (x) => convFam(x.m), (x) => convFam(x.m));
+    const top = fams[0];
+    const fl = CONV_FAM.find((f) => f.k === top.key);
+    const nm = g.key ? '<button class="acct-link" type="button" data-ins-acct="' + esc(g.key) + '">' + esc((accs.get(g.key) || {}).name || "Unnamed") + "</button>" : "Not connected";
+    return "<tr><td>" + nm + '</td><td style="width:55%">' + bar(fams, g.tot, false) + '</td><td class="r">' + esc(fl ? fl.label : top.key) + " " + (g.tot > 0 ? Math.round(top.tot / g.tot * 100) : 0) + "%</td></tr>";
+  }).join("");
+  return bar(byFam, total, true) + legend + '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><tbody>' + per + "</tbody></table></div>";
+}
 function convHtml(d) {
   const C = d.conversations;
   const head = '<div class="ins-sec"><h3>Where can usage be cut?</h3>';
@@ -1464,32 +1552,70 @@ function convHtml(d) {
       ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to see which Conversations used the most."
       : "The database is missing the Conversation tables: run supabase/migrations/202612030001_schema.sql again (safe to re-run).") + "</p></div>";
   }
+  if (INS.conv && INS.conv.forData !== d) INS.conv = null;
+  const F = INS.conv;
   const accs = insAccounts(d);
   const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
-  const rows = (C.top || []).filter((r) => keep(r.a));
-  const total = sum((C.counts || []).filter((x) => keep(x.a)), (x) => x.n);
   if (!C.any) return head + '<p class="empty-note" style="margin:0">No Machine has sent Conversation reports yet.</p></div>';
-  if (!rows.length) return head + '<p class="empty-note" style="margin:0">No Conversation reports in this range' + (INS.filter ? " for this selection" : "") + ".</p></div>";
-  const num = (n) => '<td class="r" data-tip="' + esc(Number(n || 0).toLocaleString()) + '">' + esc(fmtTok(n)) + "</td>";
-  const body = rows.slice(0, 20).map((r) => {
-    let who;
-    if (r.a) {
-      const nm = (accs.get(r.a) || {}).name || r.an || "Unnamed";
-      who = '<button class="acct-link" type="button" data-ins-acct="' + esc(r.a) + '">' + esc(nm) + "</button>" + (r.p ? '<div class="gone">Personal</div>' : "");
-    } else {
-      who = "Not connected" + (r.e ? '<div class="gone">' + esc(r.e) + "</div>" : "");
-    }
-    const ms = r.ms || [];
-    return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
-      "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
-      '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
-      "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" +
-      num(r.req) + num(r.in) + num(r.cw) + num(r.cr) + num(r.out) + num(r.tot) + num(r.ctx) + "</tr>";
-  }).join("");
-  return head + '<div class="sub">Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.</div>' +
-    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
-    '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th><th class="r">Total</th><th class="r">Largest context</th></tr></thead><tbody>' +
-    body + "</tbody></table></div>" + (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "") + "</div>";
+  const src = F ? (F.data && F.data.conversations) || {} : C;
+  const rows = (src.top || []).filter((r) => keep(r.a));
+  const total = sum((src.counts || []).filter((x) => keep(x.a)), (x) => x.n);
+  let note = "";
+  if (F) {
+    const lab = F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
+    note = '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
+  }
+  let inner;
+  if (F && F.state === "loading") inner = '<div class="dlg-busy">Loading…</div>';
+  else if (F && F.state === "err") inner = '<div class="dlg-err">' + esc(F.err) + "</div>";
+  else if (!rows.length) inner = '<p class="empty-note" style="margin:0">No Conversation reports in this range' + (INS.filter || F ? " for this selection" : "") + ".</p>";
+  else inner = '<div class="tbl-wrap"><table class="tbl">' + CONV_HEAD + "<tbody>" + rows.slice(0, 20).map((r) => convRowHtml(r, accs)).join("") + "</tbody></table></div>" +
+    (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "");
+  let out = '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><div class="sub">Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.</div>' +
+    note + inner + "</div>";
+  if (!(C.v >= 2)) {
+    return out + (isAdmin() ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see usage by Project, Model mix, usage by Machine and large contexts.</p></div>' : "");
+  }
+  const prs = convAgg((C.projects || []).filter((x) => keep(x.a)), (x) => x.pr, (x) => x.pr);
+  out += detSec("conv-pr", "Usage by Project", "Reported tokens per Project (the folder a Conversation ran in) in this range. Click a Project to see only its Conversations above.", convBreakTable(prs, "pr", true, "Projects"));
+  out += detSec("conv-mix", "Model mix", "How reported tokens split across models, for the Accounts in view and per Account. This is not Model share under More detail, which is the provider's own Fable figure from the Weekly limit. Click a model family to see only its Conversations above.",
+    convMixHtml((C.models || []).filter((x) => keep(x.a)), accs));
+  const mcs = convAgg((C.machines || []).filter((x) => keep(x.a)), (x) => x.k, (x) => x.mc || x.k);
+  out += detSec("conv-mc", "Usage by Machine", "Reported tokens per Machine (the computer that sent the reports). Click a Machine to see only its Conversations above.", convBreakTable(mcs, "mc", false, "Machines"));
+  const bigCtx = Number(C.big_ctx) || 150000;
+  const bigs = (C.big || []).filter((r) => keep(r.a)).sort((x, y) => (Number(y.ctx) || 0) - (Number(x.ctx) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0));
+  const bigN = sum((C.bigc || []).filter((x) => keep(x.a)), (x) => x.n);
+  const admin = isAdmin();
+  const mark = admin ? '<div class="th-row"><label>Mark at <input class="field" type="number" min="1" max="10000" step="1" inputmode="numeric" data-conv-ctx value="' + esc(String(bigCtx / 1000)) + '" aria-label="Large context mark in thousands of tokens" autocomplete="off" data-1p-ignore data-lpignore="true"></label><span>thousand tokens, for everyone. Empty means 150.</span></div>' : "";
+  const bigInner = (bigs.length
+    ? '<div class="tbl-wrap"><table class="tbl">' + CONV_HEAD + "<tbody>" + bigs.slice(0, 20).map((r) => convRowHtml(r, accs)).join("") + "</tbody></table></div>" +
+      (bigN > 20 ? '<p class="note">Showing 20 of ' + esc(bigN.toLocaleString()) + " Conversations.</p>" : "")
+    : '<p class="empty-note" style="margin:0">No Conversation reached this mark in this range' + (INS.filter ? " for this selection" : "") + ".</p>");
+  out += detSec("conv-big", "Conversations with a large context", "Every request resends the whole context, so a long Conversation with a large context uses a lot on each turn. Listed when its largest context reached " + esc(fmtTok(bigCtx)) + " tokens or more in this range." + (admin ? "" : " The admin sets this mark."),
+    mark + bigInner);
+  return out;
+}
+
+async function convFilter(kind, value, label, models) {
+  if (INS.conv && INS.conv.kind === kind && INS.conv.value === value) { INS.conv = null; renderIns(); return; }
+  const F = { kind, value, label, models, forData: INS.data, insSeq: INS.seq, state: "loading", data: null, err: "" };
+  INS.conv = F;
+  renderIns();
+  const el = document.querySelector('[data-sec="conv-top"]');
+  if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+  try {
+    const r = await call("conversations", Object.assign({ days: INS.data.days, tz: INS.data.tz }, kind === "pr" ? { project: value } : kind === "mc" ? { machine: value } : { models }));
+    if (INS.conv !== F || INS.seq !== F.insSeq) return;
+    if (!(r.conversations && r.conversations.v >= 2)) { F.state = "err"; F.err = "The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run)."; }
+    else { F.state = "ok"; F.data = r; }
+  } catch (e) {
+    if (INS.conv !== F || INS.seq !== F.insSeq) return;
+    if (e.status === 401) { lock("Wrong key"); return; }
+    F.state = "err";
+    F.err = /unknown action/i.test(e.message) ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to narrow the table."
+      : e.status === 403 ? "Narrowing the table needs a newer version of the dashboard's function." : e.message;
+  }
+  renderIns();
 }
 
 function accountsHtml(c) {
@@ -1657,6 +1783,35 @@ $("insBody").addEventListener("click", (ev) => {
   if (!b) return;
   INS.filter = INS.filter === "id:" + b.dataset.insAcct ? "" : "id:" + b.dataset.insAcct;
   renderIns(); window.scrollTo(0, 0);
+});
+
+$("insBody").addEventListener("click", (ev) => {
+  if (!INS.data) return;
+  if (ev.target.closest("[data-conv-clear]")) { INS.conv = null; renderIns(); return; }
+  const b = ev.target.closest("[data-conv-k]");
+  if (!b) return;
+  const kind = b.dataset.convK, value = b.dataset.convV;
+  let label = value, models = null;
+  if (kind === "mc") label = b.textContent;
+  if (kind === "fam") {
+    const f = CONV_FAM.find((x) => x.k === value);
+    label = f ? f.label : value;
+    const C = INS.data.conversations || {};
+    models = convAgg((C.models || []).filter((x) => convFam(x.m) === value), (x) => x.m, (x) => x.m).slice(0, 50).map((x) => x.key);
+  }
+  convFilter(kind, value, label, models);
+});
+$("insBody").addEventListener("change", async (ev) => {
+  const inp = ev.target.closest("[data-conv-ctx]");
+  if (!inp || !isAdmin()) return;
+  if (String(inp.value).trim() === "") delete state.prefs.conv_large_ctx;
+  else {
+    const v = Math.round(Number(inp.value));
+    if (!(v >= 1 && v <= 10000)) { toast("Enter a number from 1 to 10000 (thousands of tokens)."); return; }
+    state.prefs.conv_large_ctx = v * 1000;
+  }
+  await savePrefsNow();
+  loadIns();
 });
 
 /* tooltip for anything with data-tip */

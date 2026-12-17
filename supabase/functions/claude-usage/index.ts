@@ -684,6 +684,34 @@ async function ingest(body: any) {
   return { ok: true, conversations: body.conversations.length, rows: rows.length, ...data };
 }
 
+// Insights' Conversation part on its own, optionally narrowed to one Project, Machine or set of models.
+// Filters are row level: only the matching rows count. Same privacy rules as history().
+async function conversations(body: any, role: Role) {
+  const days = Math.min(400, Math.max(1, Math.floor(Number(body.days) || 30)));
+  const tz = await validTz(body.tz);
+  const opts: Record<string, unknown> = { top: 25 };
+  const text = (v: unknown, name: string): string | null => {
+    if (v == null || v === "") return null;
+    if (typeof v !== "string" || v.length > 200) throw new Error(`${name} must be text of at most 200 characters.`);
+    return v;
+  };
+  const pr = text(body.project, "project"); if (pr) opts.pr = pr;
+  const mc = text(body.machine, "machine"); if (mc) opts.mc = mc;
+  if (body.models != null) {
+    const m = body.models;
+    if (!Array.isArray(m) || m.length < 1 || m.length > 50 || !m.every((x) => typeof x === "string" && x.length >= 1 && x.length <= 100))
+      throw new Error("models must list 1 to 50 model names of at most 100 characters.");
+    opts.models = m;
+  }
+  const now = Date.now();
+  const iso = (t: number) => new Date(t).toISOString();
+  const { data, error } = await db.rpc("claude_usage_conversations_report", { p_since: iso(now - days * 86_400_000), p_until: iso(now), p_tz: tz, p_personal: role === "owner", p_opts: opts });
+  if (error || !data) throw new Error("Conversation reports are not set up yet: run the database script again." + (error ? " (" + error.message + ")" : ""));
+  // Emails are for admins and the owner only.
+  if (!canEdit(role)) for (const k of ["top", "big"]) for (const x of (Array.isArray(data[k]) ? data[k] : [])) delete x.e;
+  return { days, tz, now: iso(now), version: VERSION, conversations: data };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
@@ -703,6 +731,7 @@ Deno.serve(async (req) => {
       if (body.action === "ping") return json({ ok: true, role, version: VERSION });
       if (body.action === "list") return json(await list(!!body.force, role));
       if (body.action === "history") return json(await history(body.days, body.tz, role));
+      if (body.action === "conversations") return json(await conversations(body, role));
       return json({ error: "This is a view-only link." }, 403);
     }
     switch (body.action) {
@@ -722,6 +751,7 @@ Deno.serve(async (req) => {
       case "finish": return json(await finish(body.name, body.code, body.account_id, role, body.personal === true));
       case "list": return json(await list(!!body.force, role));
       case "history": return json(await history(body.days, body.tz, role));
+      case "conversations": return json(await conversations(body, role));
       case "set_meta": {
         await assertVisible(body.id, role);
         const upd: Record<string, unknown> = {};

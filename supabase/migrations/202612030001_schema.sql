@@ -458,6 +458,20 @@ grant execute on function public.claude_usage_ingest(jsonb) to service_role;
 --   top     per Conversation: c id, a/an Account id and name, e email, p personal, pr Project,
 --           mc Machine, ms models (most tokens first), start/end/mins, req, in/cw/cr/out token kinds,
 --           tot their sum, ctx largest context, tools/terr tool calls and errors, sub has sub-agent rows
+-- p_opts.pr (Project as stored), p_opts.mc (Machine as reported) and p_opts.models (array of exact
+-- model names) are row level filters: they narrow counts, top, projects, models, machines, big and
+-- bigc, and never any. Missing or empty means no filter; models that is not an array is ignored.
+--   v         result version, 2
+--   big_ctx   the large-context mark: prefs.conv_large_ctx from claude_usage_config when it is a
+--             number (default 150000), clamped to 1000..10000000
+--   projects  per Account (null for unmatched) and Project: n Conversations, req, in/cw/cr/out, tot, ctx
+--             largest context; most tokens first, at most 100 per Account
+--   models    per Account and model: n Conversations, req, in/cw/cr/out, tot; most tokens first
+--   machines  per Account and Machine: k as reported, mc display name, n, req, in/cw/cr/out, tot;
+--             most tokens first, at most 100 per Account
+--   big       Conversations whose ctx reaches big_ctx, same fields as top (e only when p_personal,
+--             owner key), largest context first, limited like top per Account
+--   bigc      number of such Conversations per Account
 create or replace function public.claude_usage_conversations_report(
   p_since timestamptz, p_until timestamptz, p_tz text default 'UTC', p_personal boolean default false, p_opts jsonb default '{}'::jsonb
 ) returns jsonb
@@ -479,6 +493,21 @@ priv as (
 lim as (
   select least(greatest(coalesce((p_opts->>'top')::int, 25), 1), 100) as n
 ),
+f as (
+  -- Row level filters from p_opts.
+  select nullif(p_opts->>'pr', '') as pr,
+         nullif(p_opts->>'mc', '') as mc,
+         case when jsonb_typeof(p_opts->'models') = 'array'
+              then array(select jsonb_array_elements_text(p_opts->'models')) end as ms
+),
+thr as (
+  -- Large-context mark: only a JSON number counts, anything else falls back to 150000.
+  select least(greatest(coalesce(
+           (select case when jsonb_typeof(prefs->'conv_large_ctx') = 'number'
+                        then round((prefs->>'conv_large_ctx')::numeric) end
+              from public.claude_usage_config where id = 1),
+           150000), 1000), 10000000)::bigint as n
+),
 rr as (
   -- The range filter sits on the base table so claude_usage_conversations_day_idx is used.
   select c.*, pick.id as aid, pick.name as aname, coalesce(priv.pers, false) as pers,
@@ -486,9 +515,13 @@ rr as (
     from public.claude_usage_conversations c
     left join pick on pick.em = lower(c.account_email)
     left join priv on priv.em = lower(c.account_email)
+   cross join f
    where c.day >= (p_since at time zone 'UTC')::date - 1 and c.day <= (p_until at time zone 'UTC')::date
      and c.last_at >= p_since and c.first_at < p_until
      and (p_personal or (pick.id is not null and not coalesce(priv.pers, false)))
+     and (f.pr is null or c.project = f.pr)
+     and (f.mc is null or c.machine = f.mc)
+     and (f.ms is null or c.model = any(f.ms))
 ),
 mt as (
   select conversation_id, aid, model, sum(tk) as mtot from rr group by conversation_id, aid, model
@@ -526,9 +559,38 @@ cm as (
 ),
 ranked as (
   select cm.*, row_number() over (partition by a order by tot desc, st, c) as rn from cm
+),
+prj as (
+  select aid as a, project as pr, count(distinct conversation_id) as n,
+         sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
+         sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot, max(max_context) as ctx,
+         row_number() over (partition by aid order by sum(tk) desc, project) as rn
+    from rr group by aid, project
+),
+mdl as (
+  select aid as a, model as m, count(distinct conversation_id) as n,
+         sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
+         sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
+         sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot
+    from rr group by aid, model
+),
+mch as (
+  select g.*, coalesce(nullif(mm2.display_name, ''), g.k) as mc
+    from (select aid as a, machine as k, count(distinct conversation_id) as n,
+                 sum(requests)::bigint as req, sum(input_tokens)::bigint as inp,
+                 sum(cache_write_tokens)::bigint as cw, sum(cache_read_tokens)::bigint as cr,
+                 sum(output_tokens)::bigint as outp, sum(tk)::bigint as tot,
+                 row_number() over (partition by aid order by sum(tk) desc, machine) as rn
+            from rr group by aid, machine) g
+    left join public.claude_usage_machines mm2 on mm2.name = g.k
+),
+bg as (
+  select cm.*, row_number() over (partition by a order by ctx desc, tot desc, c) as brn
+    from cm where ctx >= (select n from thr)
 )
 select jsonb_build_object(
-  'v', 1,
+  'v', 2,
   'since', p_since, 'until', p_until, 'tz', p_tz,
   -- any: stops at the first visible row of the whole table, no range filter.
   'any', exists (select 1
@@ -543,7 +605,30 @@ select jsonb_build_object(
             'start', st, 'end', en, 'mins', mins, 'req', req,
             'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot,
             'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub) order by tot desc, st, c), '[]'::jsonb)
-            from ranked where rn <= (select n from lim))
+            from ranked where rn <= (select n from lim)),
+  'big_ctx', (select n from thr),
+  'projects', (select coalesce(jsonb_agg(jsonb_build_object(
+            'a', a, 'pr', pr, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
+            'tot', tot, 'ctx', ctx) order by tot desc, pr), '[]'::jsonb)
+            from prj where rn <= 100),
+  'models', (select coalesce(jsonb_agg(jsonb_build_object(
+            'a', a, 'm', m, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
+            'tot', tot) order by tot desc, m), '[]'::jsonb)
+            from mdl),
+  'machines', (select coalesce(jsonb_agg(jsonb_build_object(
+            'a', a, 'k', k, 'mc', mc, 'n', n, 'req', req, 'in', inp, 'cw', cw, 'cr', cr, 'out', outp,
+            'tot', tot) order by tot desc, k), '[]'::jsonb)
+            from mch where rn <= 100),
+  'bigc', (select coalesce(jsonb_agg(jsonb_build_object('a', a, 'n', n)), '[]'::jsonb)
+             from (select a, count(*) as n from bg group by a) q),
+  'big', (select coalesce(jsonb_agg(jsonb_build_object(
+            'c', c, 'a', a, 'an', an, 'p', p, 'pr', pr, 'mc', mc, 'ms', ms,
+            'start', st, 'end', en, 'mins', mins, 'req', req,
+            'in', inp, 'cw', cw, 'cr', cr, 'out', outp, 'tot', tot,
+            'ctx', ctx, 'tools', tools, 'terr', terr, 'sub', sub)
+            || case when p_personal then jsonb_build_object('e', e) else '{}'::jsonb end
+            order by ctx desc, tot desc, c), '[]'::jsonb)
+            from bg where brn <= (select n from lim))
 );
 $fn$;
 
