@@ -3,7 +3,7 @@ Cycle: 1   Phase: PR
 Branch: autopilot/cycle-1-conversation-ingest   Base: main (2c1980a)
 Worktree: C:/Users/Idan Malka/Desktop/Netlify-cycle-1 (the main checkout stays on main; a hook blocks `git checkout`, so the cycle runs in its own worktree)
 Scope: ticket #2 only (spec #1). Later tickets #3 to #12 branch from this branch.
-PRs: (none yet)
+PRs: cycle 1 https://github.com/idan-AA/Claude-Usage-Tracker/pull/14 (open)
 Review rounds this cycle: 2
 
 ## Environment
@@ -23,6 +23,7 @@ Review rounds this cycle: 2
 | 2 | 2.3 Endpoint tests | tests/endpoint/claude_usage_test.ts | sonnet-builder | DONE | ok, gates green |
 
 ## Log (newest first)
+2026-12-17 | PR | PR #14 opened against main. NEXT step skipped on the session manager's instruction (it starts ticket #3).
 2026-12-17 | PR | Round 2 opus-reviewer PASS. matt-pocock:code-review: Standards PASS, Spec PASS (nits only). Manager applied fetch timeout, Agent kind glossary entry, two SQL comment fixes. Pushing and opening PR.
 2026-12-17 | CORRECT | Review round 1: CHANGES NEEDED (1 should-fix perf, 4 nits). All fixed; gates green. Re-review next.
 2026-12-17 | REVIEW | Waves 1 and 2 committed; G1 to G8 green. Reviewer dispatched.
