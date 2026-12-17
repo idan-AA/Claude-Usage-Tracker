@@ -1578,7 +1578,7 @@ function convHtml(d) {
   }
   const prs = convAgg((C.projects || []).filter((x) => keep(x.a)), (x) => x.pr, (x) => x.pr);
   out += detSec("conv-pr", "Usage by Project", "Reported tokens per Project (the folder a Conversation ran in) in this range. Click a Project to see only its Conversations above.", convBreakTable(prs, "pr", true, "Projects"));
-  out += detSec("conv-mix", "Model mix", "How reported tokens split across models, for the Accounts in view and per Account. This is not Model share under More detail, which is the provider's own Fable figure from the Weekly limit. Click a model family to see only its Conversations above.",
+  out += detSec("conv-mix", "Model mix", "How reported tokens split across models, for the Accounts in view and per Account. This is not Model share (the Models block under More detail), which is the provider's own Fable figure from the Weekly limit. Click a model family to see only its Conversations above.",
     convMixHtml((C.models || []).filter((x) => keep(x.a)), accs));
   const mcs = convAgg((C.machines || []).filter((x) => keep(x.a)), (x) => x.k, (x) => x.mc || x.k);
   out += detSec("conv-mc", "Usage by Machine", "Reported tokens per Machine (the computer that sent the reports). Click a Machine to see only its Conversations above.", convBreakTable(mcs, "mc", false, "Machines"));
