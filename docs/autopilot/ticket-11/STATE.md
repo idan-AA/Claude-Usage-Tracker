@@ -2,7 +2,7 @@
 Cycle: 1   Phase: PR
 Branch: autopilot/ticket-11-capacity-per-provider   Base: origin/main (2c1980a)
 Spec: #1   Ticket: #11 "Capacity per provider in the headline figure"
-PRs: (see log)
+PRs: cycle 1 https://github.com/idan-AA/Claude-Usage-Tracker/pull/15 (open). NEXT step skipped by instruction.
 Review rounds this cycle: 1 (PASS)
 Plan: docs/autopilot/ticket-11/PLAN.md (Approved 2026-12-17 by owner, run-autopilot non-interactive; D2-D15 manager defaults, owner to confirm in PR)
 
