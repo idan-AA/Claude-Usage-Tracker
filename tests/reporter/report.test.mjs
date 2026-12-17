@@ -201,6 +201,19 @@ test("R8b at most the 500 most recent rows are sent", async (t) => {
   assert.ok(log.includes("only the 500 most recent sent"), log);
 });
 
+test("R11 token figures over the server's limit are capped, so the report is still accepted", async (t) => {
+  const generate = (cwd) => [0, 1].map((i) => JSON.stringify({
+    type: "assistant", requestId: "req_big_" + i, timestamp: `2026-03-14T10:0${i}:00.000Z`, cwd, version: "2.1.3",
+    message: { id: "msg_big_" + i, model: "claude-opus-5-5", content: [{ type: "text", text: "x" }], usage: { input_tokens: 2e12, cache_creation_input_tokens: 6e11, cache_read_input_tokens: 6e11, output_tokens: 6e11 } },
+  })).join("\n") + "\n";
+  const { server } = await runHook(t, { generate });
+  assert.equal(server.requests.length, 1);
+  assertPost(server.requests[0]);
+  const row = server.requests[0].body.conversations[0].rows[0];
+  assert.equal(row.requests, 2);
+  for (const k of ["input", "cache_write", "cache_read", "output", "max_context"]) assert.equal(row[k], 1e12, k);
+});
+
 test("R9 the version keeps only the allowed characters", async (t) => {
   const { server } = await runHook(t, { sample: "counting.jsonl", edit: (txt) => txt.split('"version":"2.1.3"').join('"version":"2.1.3 (beta)"') });
   assertPost(server.requests[0]);

@@ -71,7 +71,16 @@ const oneLine = (s, n) => String(s).replace(/[\r\n\t]+/g, " ").slice(0, n);
 // ---------------------------------------------------------------- reading a transcript (I-6)
 
 const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
-const tokenValue = (x) => (Number.isSafeInteger(x) && x >= 0 ? x : 0);
+// The server accepts token figures up to 1e12; one value above that would fail every later report of the Conversation.
+const TOKEN_CAP = 1e12;
+const tokenValue = (x) => (Number.isSafeInteger(x) && x >= 0 ? Math.min(x, TOKEN_CAP) : 0);
+const capTokens = (x) => Math.min(x, TOKEN_CAP);
+// Cuts to at most n UTF-16 units without splitting a character (a lone surrogate would fail the database insert).
+const cutText = (s, n) => {
+  let out = "";
+  for (const ch of String(s)) { if (out.length + ch.length > n) break; out += ch; }
+  return out;
+};
 
 // All parsing and the count-once rule live here. Throws only when the file cannot be read.
 function readTranscript(filePath, agent) {
@@ -183,12 +192,12 @@ function projectName(cwd) {
     dir = up;
   }
   if (name === null) name = path.basename(path.resolve(cwd));
-  return cleanName(name).slice(0, 200) || "root";
+  return cutText(cleanName(name), 200) || "root";
 }
 
 function machineName(config) {
   const raw = config && typeof config.machine === "string" && config.machine ? config.machine : os.hostname();
-  return String(raw).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 200) || "unknown";
+  return cutText(String(raw).replace(/[\u0000-\u001f\u007f]/g, ""), 200) || "unknown";
 }
 
 // ---------------------------------------------------------------- building the report (M8, P4, P5, P6, I-5)
@@ -237,8 +246,9 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
     let errors = 0;
     for (const t of g.tools) if (erroredToolUseIds.has(t)) errors++;
     const row = {
-      day: g.day, model: g.model, agent: g.agent, requests: g.reqs.length, input, cache_write: cw, cache_read: cr, output: out,
-      max_context: maxCtx, tool_calls: g.tools.size, tool_errors: errors,
+      day: g.day, model: g.model, agent: g.agent, requests: g.reqs.length,
+      input: capTokens(input), cache_write: capTokens(cw), cache_read: capTokens(cr), output: capTokens(out),
+      max_context: capTokens(maxCtx), tool_calls: g.tools.size, tool_errors: errors,
       first_at: new Date(first).toISOString(), last_at: new Date(last).toISOString(),
     };
     if (rowEmail && rowEmail.toLowerCase() !== convEmail.toLowerCase()) row.email = rowEmail;
@@ -435,7 +445,7 @@ async function runInstall(values) {
     return fail("--machine must be 1 to 200 characters with no control characters.");
   }
   if (nodePath !== undefined && (!nodePath.trim() || nodePath.includes('"'))) return fail('--node must be a path without a " character.');
-  const target = path.join(reporterDir(), HOOK_FILE);
+  const target = path.resolve(reporterDir(), HOOK_FILE); // absolute: the hook runs from any project folder
   const bad = /["`$]/;
   if (bad.test(target) || (nodePath !== undefined && bad.test(nodePath))) {
     return fail("A path containing \", ` or $ would break the hook command. Use another folder (CLAUDE_CONFIG_DIR) or --node path.");
@@ -506,10 +516,12 @@ async function runInstall(values) {
     settings.hooks[ev] = next;
   }
 
-  // 8. Write settings.json through a temp file.
-  const tmp = settingsFile + ".tmp-usage-reporter";
+  // 8. Write settings.json through a temp file (through a symlink to its real file, so a linked settings.json stays linked).
+  let writeTo = settingsFile;
+  try { writeTo = fs.realpathSync(settingsFile); } catch { /* not there yet */ }
+  const tmp = writeTo + ".tmp-usage-reporter";
   fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n");
-  fs.renameSync(tmp, settingsFile);
+  fs.renameSync(tmp, writeTo);
 
   // 9. Tell the person what happened.
   say("Installed the Claude usage Reporter.");

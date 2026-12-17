@@ -14,7 +14,9 @@ test("P1 the posted body holds only allow-listed fields and no marker", async (t
   assert.equal(server.requests.length, 1);
   assertPost(server.requests[0]);
   const req = server.requests[0];
-  for (const bad of [MARKER, "98.7654", "costUSD", path.join(e.root, CWD_PARTS[0]), e.root, TEST_KEY]) {
+  const paths = [path.join(e.root, CWD_PARTS[0]), e.root];
+  // Also the JSON-escaped form, so a Windows path (backslashes doubled in JSON) is really looked for.
+  for (const bad of [MARKER, "98.7654", "costUSD", ...paths, ...paths.map((p) => JSON.stringify(p).slice(1, -1)), TEST_KEY]) {
     assert.ok(!req.raw.includes(bad), "body contains " + bad);
   }
   const c = req.body.conversations[0];
