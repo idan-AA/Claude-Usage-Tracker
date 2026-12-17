@@ -1016,7 +1016,7 @@ async function hookWork(input, config) {
       const entry = currentEntry(transcriptPath, curId, st);
       curKey = entry.key;
       const sig = conversationSignature(entry);
-      if (!(entry.folder && isUpToDate(state, entry.folder, entry.id, sig, ctx.accountsStamp))) {
+      if (!(entry.folder && entry.sub.ok && isUpToDate(state, entry.folder, entry.id, sig, ctx.accountsStamp))) {
         let prep = null;
         if (!entry.sub.ok) log("warn", "skipped: transcript not readable");
         else if (entryTooLarge(entry)) {

@@ -479,3 +479,57 @@ test("SA20 links are never followed: a linked folder in subagents, or in place o
   assert.equal(row(c, "main").requests, 2);
   assert.doesNotMatch(readLog(second.e.env), /warn/);
 });
+
+// Makes a folder impossible to list for the current user; returns the restore function, or null when that is not possible here.
+function denyList(dir) {
+  const user = os.userInfo().username;
+  const win = process.platform === "win32";
+  try {
+    if (win) execFileSync("icacls", [dir, "/deny", `${user}:(RD)`], { stdio: "ignore" });
+    else fs.chmodSync(dir, 0);
+  } catch { return null; }
+  const restore = () => {
+    try {
+      if (win) execFileSync("icacls", [dir, "/remove:d", user], { stdio: "ignore" });
+      else fs.chmodSync(dir, 0o755);
+    } catch { /* nothing more to do */ }
+  };
+  try { fs.readdirSync(dir); } catch { return restore; }
+  restore();
+  return null;
+}
+
+test("SA21 a subagents folder that cannot be listed never looks up to date, in any path", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const x = putMain(e, "conv-x", { n: 1 });
+  const a = putMain(e, "conv-a");
+  await hook(e, x); // reports conv-x, and conv-a in the sweep, with its main-only signature
+  assert.deepEqual(postedIds(server), [["conv-x"], ["conv-a"]]);
+  const before = readState(e).files[F]["conv-a"];
+  putSub(e, "conv-a", "a1", 3); // the main file is unchanged
+  const dir = path.join(e.claudeDir, "projects", F, "conv-a", "subagents");
+  const restore = denyList(dir);
+  if (!restore) { t.skip("cannot make a folder unlistable here"); return; }
+  try {
+    // As the current Conversation: not counted as up to date, nothing sent, the warning logged.
+    await hook(e, a);
+    assert.deepEqual(postedIds(server), [["conv-x"], ["conv-a"]]);
+    assert.match(readLog(e.env), /skipped: transcript not readable/);
+    // Dry run: its own message, exit 1, nothing printed as a body.
+    const d = await runReporter(["--dry-run", "--transcript", a, "--session-id", "conv-a", "--cwd", cwdOf(e)], { env: e.env });
+    assert.equal(d.code, 1);
+    assert.match(d.stderr, /Sub-agent transcripts of this Conversation could not be read; nothing would be sent\./);
+    assert.equal(d.stdout.trim(), "");
+    // Backfill: could not be read, not already reported.
+    const b = await runReporter(["backfill", "--since", "2026-03-01", "--dry-run"], { env: e.env });
+    assert.match(b.stdout + b.stderr, /1 could not be read/);
+    // Sweep: left over, state untouched.
+    await hook(e, x);
+    assert.equal(postedIds(server).filter((p) => p.includes("conv-a")).length, 1);
+    assert.equal(readState(e).files[F]["conv-a"], before);
+  } finally { restore(); }
+  await hook(e, x);
+  const last = postedIds(server).at(-1);
+  assert.deepEqual(last, ["conv-a"]);
+  assert.equal(row(convOf(server, "conv-a"), "sub").requests, 3);
+});
