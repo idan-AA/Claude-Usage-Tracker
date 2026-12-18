@@ -1,0 +1,199 @@
+{
+  "normal": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 25,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 40,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    },
+    {
+      "key": "codex:fast_model:primary",
+      "label": "fast_model / 5-hour",
+      "kind": "other",
+      "percent": 60,
+      "resets_at": "2030-02-03T16:30:00Z",
+      "minutes": 300
+    }
+  ],
+  "session_full": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 100,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 50,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    }
+  ],
+  "weekly_full": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 20,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 100,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    }
+  ],
+  "both_full": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 100,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 100,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    }
+  ],
+  "extra_full": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 30,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 45,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    },
+    {
+      "key": "codex:fast_model:primary",
+      "label": "fast_model / 5-hour",
+      "kind": "other",
+      "percent": 100,
+      "resets_at": "2030-02-03T16:30:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:fast_model:secondary",
+      "label": "fast_model / Weekly",
+      "kind": "other",
+      "percent": 100,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    }
+  ],
+  "swapped": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 35,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 55,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    }
+  ],
+  "two_short": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 10,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / 90-minute",
+      "kind": "session",
+      "percent": 100,
+      "resets_at": "2030-02-03T16:30:00Z",
+      "minutes": 90
+    }
+  ],
+  "day_window": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 24-hour",
+      "kind": "other",
+      "percent": 100,
+      "resets_at": "2030-02-04T10:00:00Z",
+      "minutes": 1440
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 30,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    }
+  ],
+  "no_reset_full": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / 5-hour",
+      "kind": "session",
+      "percent": 100,
+      "resets_at": null,
+      "minutes": 300
+    },
+    {
+      "key": "codex:codex:secondary",
+      "label": "Codex / Weekly",
+      "kind": "weekly",
+      "percent": 20,
+      "resets_at": "2030-02-08T08:00:00Z",
+      "minutes": 10080
+    }
+  ],
+  "odd": [
+    {
+      "key": "codex:codex:primary",
+      "label": "Codex / Primary",
+      "kind": "other",
+      "percent": 50,
+      "resets_at": "2030-02-03T15:00:00Z",
+      "minutes": null
+    }
+  ],
+  "empty": []
+}

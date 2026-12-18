@@ -12,6 +12,8 @@ Codex sign-in runs entirely inside the Supabase function. There is no separate w
 
 The function uses the Codex CLI's device-code sign-in (`auth.openai.com`) and reads limits from `chatgpt.com/backend-api/wham/usage`, the same endpoint the Codex CLI uses. Tokens are stored encrypted in `claude_usage_accounts`, like the Claude ones. This is not an official OpenAI API for hosted services, so it can change without notice.
 
+On a Codex card, the main bucket's window of 10 hours or less is the Session limit and its 7-day window is the Weekly limit. Only those two can make the account Blocked (the "Limit reached" banner on the card and the time it is available again in its chip). Additional Codex limits are shown on the card and never block it.
+
 If OpenAI refuses the code, turn on device code sign-in under ChatGPT Settings > Security for that account.
 
 ## When a sign-in expires
