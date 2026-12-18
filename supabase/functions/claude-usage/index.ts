@@ -1,7 +1,9 @@
 // Claude + Codex usage dashboard backend.
-// One POST endpoint, body { action, ... }, header x-dashboard-key (owner key, admin key, view-only key, or empty for public view).
+// One POST endpoint, body { action, ... }, header x-dashboard-key (owner key, admin key, view-only key, Reporter key, or empty for public view).
 // The owner key can do everything the admin key can, and is the only key that sees personal accounts
 // (their cards, their history and their part of Insights). Every other key acts as if they don't exist.
+// The Reporter key can only send Conversation reports (action "ingest"); a Machine's Reporter uses it.
+// Admin and owner read and replace the Reporter key, list and rename Machines, and switch hide names on or off.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -13,7 +15,7 @@ const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
 // Bump when the page needs something new from this function; the page warns when they don't match.
-const VERSION = 4;
+const VERSION = 6;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -34,16 +36,16 @@ const b64 = (u: Uint8Array) => { let s = ""; for (const c of u) s += String.from
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (u: Uint8Array) => b64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; pub: boolean; at: number } | null = null;
+let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; reporterCol: boolean; pub: boolean; at: number } | null = null;
 async function cfg() {
   if (cfgCache && Date.now() - cfgCache.at < 60_000) return cfgCache;
-  // select * so the function still works before the database script adds owner_key
+  // select * so the function still works before the database script adds owner_key or reporter_key
   const { data, error } = await db.from("claude_usage_config").select("*").eq("id", 1).single();
   if (error || !data) throw new Error("config missing");
-  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", pub: !!data.public_view, at: Date.now() };
+  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", reporterCol: "reporter_key" in data, pub: !!data.public_view, at: Date.now() };
   return cfgCache;
 }
-type Role = "owner" | "admin" | "viewer";
+type Role = "owner" | "admin" | "viewer" | "reporter";
 const canEdit = (role: Role) => role === "owner" || role === "admin";
 const canSee = (role: Role, acc: any) => role === "owner" || !acc?.personal;
 // Changes to one account: a personal account is "not found" for anyone but the owner.
@@ -539,7 +541,12 @@ async function setupState() {
   const h = await db.from("claude_usage_history").select("id").limit(1);
   const r = await db.rpc("claude_usage_report", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_tz: "UTC", p_personal: false });
   const p = await db.from("claude_usage_history").select("personal").limit(1);
-  const v = { reconnect: !a.error, history: !h.error, report: !r.error, personal: !p.error && !r.error };
+  const c = await db.from("claude_usage_conversations").select("conversation_id").limit(1);
+  const mc = await db.from("claude_usage_machines").select("name").limit(1);
+  const cr = await db.rpc("claude_usage_conversations_report", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_tz: "UTC", p_personal: false });
+  const ml = await db.rpc("claude_usage_machine_list", { p_personal: false });
+  const nm = await db.rpc("claude_usage_conversation_names", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_personal: false });
+  const v = { reconnect: !a.error, history: !h.error, report: !r.error, personal: !p.error && !r.error, conversations: !c.error && !mc.error && !cr.error && (await cfg()).reporterCol, machines: !ml.error && !nm.error };
   setupCache = { v, at: Date.now() };
   return v;
 }
@@ -556,9 +563,10 @@ async function history(daysIn: unknown, tzIn: unknown, role: Role) {
   const now = Date.now();
   const iso = (t: number) => new Date(t).toISOString();
   const p_personal = role === "owner";
-  const [cur, prev] = await Promise.all([
+  const [cur, prev, conv] = await Promise.all([
     db.rpc("claude_usage_report", { p_since: iso(now - days * 86_400_000), p_until: iso(now), p_tz: tz, p_personal }),
     db.rpc("claude_usage_report", { p_since: iso(now - 2 * days * 86_400_000), p_until: iso(now - days * 86_400_000), p_tz: tz, p_summary: true, p_personal }),
+    db.rpc("claude_usage_conversations_report", { p_since: iso(now - days * 86_400_000), p_until: iso(now), p_tz: tz, p_personal, p_opts: { top: 25 } }),
   ]);
   if (cur.error) throw new Error("History report is not set up yet: run the database script again. (" + cur.error.message + ")");
   const { data: all } = await db.from("claude_usage_accounts").select("*");
@@ -567,10 +575,253 @@ async function history(daysIn: unknown, tzIn: unknown, role: Role) {
   if (!canEdit(role)) for (const r of [cur.data, prev.error ? null : prev.data]) {
     for (const k of ["totals", "daily"]) for (const x of (r && Array.isArray(r[k]) ? r[k] : [])) delete x.u;
   }
+  // The Conversation part never fails Insights: a missing table or function gives null. Emails are for admins and the owner only.
+  const conversations = conv.error || !conv.data ? null : conv.data;
+  if (conversations && !canEdit(role)) for (const x of (Array.isArray(conversations.top) ? conversations.top : [])) delete x.e;
+  // View-only callers get neutral Project and Machine labels when the hide names switch is on.
+  if (conversations && role === "viewer" && await hideNamesOn()) await neutralize(conversations);
   return {
-    days, tz, now: iso(now), version: VERSION, report: cur.data, previous: prev.error ? null : prev.data,
+    days, tz, now: iso(now), version: VERSION, report: cur.data, previous: prev.error ? null : prev.data, conversations,
     accounts: accs.map((a) => ({ id: a.id, name: a.name, provider: a.provider, team: a.team || "", monthly_cost: !canEdit(role) || a.monthly_cost == null ? null : Number(a.monthly_cost), plan: publicView(a).plan, personal: !!a.personal })),
   };
+}
+
+// Conversation reports. A Reporter on a Machine sends one summary per Conversation per UTC day, model and agent kind.
+// Nothing is stored unless the whole batch is valid; the first problem is reported as "<path>: <problem>".
+const MAX_BODY = 1_000_000;
+const MAX_CONVERSATIONS = 200, MAX_ROWS_PER_CONVERSATION = 500, MAX_ROWS_PER_BATCH = 2000;
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+const NO_CTRL = /[\u0000-\u001f\u007f]/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+$/;
+const STAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+function validateIngest(body: any): Record<string, unknown>[] {
+  const bad = (path: string, problem: string): never => { throw new Error(`${path}: ${problem}`); };
+  const only = (o: Record<string, unknown>, path: string, required: string[], optional: string[] = []) => {
+    for (const k of Object.keys(o)) if (!required.includes(k) && !optional.includes(k)) bad(`${path}.${k}`, "unknown field");
+    for (const k of required) if (!(k in o)) bad(`${path}.${k}`, "required");
+  };
+  const str = (v: unknown, path: string, min: number, max: number, re?: RegExp, what = "text"): string => {
+    if (typeof v !== "string") return bad(path, "must be a string");
+    if (v.length < min || v.length > max) return bad(path, `must be ${min} to ${max} characters`);
+    if (re && !re.test(v)) return bad(path, `must be ${what}`);
+    return v;
+  };
+  const int = (v: unknown, path: string, max: number, min = 0): number => {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min || v > max) return bad(path, `must be a whole number from ${min} to ${max}`);
+    return v;
+  };
+  const email = (v: unknown, path: string) => str(v, path, 3, 254, EMAIL_RE, "an email address");
+  if (!isObj(body)) bad("body", "must be an object");
+  only(body, "body", ["conversations"], ["action"]);
+  const convs = body.conversations;
+  if (!Array.isArray(convs)) bad("conversations", "must be an array");
+  if (convs.length > MAX_CONVERSATIONS) bad("conversations", `at most ${MAX_CONVERSATIONS} Conversations per batch`);
+  const now = Date.now();
+  const tomorrow = new Date(now + 86_400_000).toISOString().slice(0, 10);
+  const ids = new Set<string>();
+  const out: Record<string, unknown>[] = [];
+  convs.forEach((c: unknown, i: number) => {
+    const cp = `conversations[${i}]`;
+    if (!isObj(c)) return bad(cp, "must be an object");
+    only(c, cp, ["id", "email", "project", "machine", "version", "rows"]);
+    const id = str(c.id, `${cp}.id`, 1, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]*$/, "a Conversation id of letters, digits and . _ : -");
+    if (ids.has(id)) bad(`${cp}.id`, "this Conversation id is already in the batch");
+    ids.add(id);
+    const cemail = email(c.email, `${cp}.email`);
+    const project = str(c.project, `${cp}.project`, 1, 200);
+    if (NO_CTRL.test(project)) bad(`${cp}.project`, "must not contain control characters");
+    if (/[\/\\]/.test(project)) bad(`${cp}.project`, "must be the Project folder name only, never a path");
+    const machine = str(c.machine, `${cp}.machine`, 1, 200);
+    if (NO_CTRL.test(machine)) bad(`${cp}.machine`, "must not contain control characters");
+    const version = str(c.version, `${cp}.version`, 0, 40, /^[A-Za-z0-9._+-]*$/, "a version");
+    const rows = c.rows;
+    if (!Array.isArray(rows)) return bad(`${cp}.rows`, "must be an array");
+    if (rows.length < 1 || rows.length > MAX_ROWS_PER_CONVERSATION) bad(`${cp}.rows`, `must hold 1 to ${MAX_ROWS_PER_CONVERSATION} rows`);
+    if (out.length + rows.length > MAX_ROWS_PER_BATCH) bad("conversations", `at most ${MAX_ROWS_PER_BATCH} rows per batch`);
+    const seen = new Set<string>();
+    rows.forEach((r: unknown, j: number) => {
+      const rp = `${cp}.rows[${j}]`;
+      if (!isObj(r)) return bad(rp, "must be an object");
+      only(r, rp, ["day", "model", "agent", "requests", "input", "cache_write", "cache_read", "output", "max_context", "tool_calls", "tool_errors", "first_at", "last_at"], ["email"]);
+      const day = str(r.day, `${rp}.day`, 10, 10, /^\d{4}-\d{2}-\d{2}$/, "a date (YYYY-MM-DD)");
+      const t = new Date(day + "T00:00:00Z");
+      if (isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== day) bad(`${rp}.day`, "is not a real calendar date");
+      if (day < "2025-01-01" || day > tomorrow) bad(`${rp}.day`, `must be from 2025-01-01 to ${tomorrow}`);
+      const model = str(r.model, `${rp}.model`, 1, 100, /^[\x21-\x7e]+$/, "a model name");
+      if (r.agent !== "main" && r.agent !== "sub") bad(`${rp}.agent`, 'must be "main" or "sub"');
+      const requests = int(r.requests, `${rp}.requests`, 10_000_000, 1);
+      const input = int(r.input, `${rp}.input`, 1e12), cache_write = int(r.cache_write, `${rp}.cache_write`, 1e12);
+      const cache_read = int(r.cache_read, `${rp}.cache_read`, 1e12), output = int(r.output, `${rp}.output`, 1e12);
+      const max_context = int(r.max_context, `${rp}.max_context`, 1e12);
+      const tool_calls = int(r.tool_calls, `${rp}.tool_calls`, 10_000_000), tool_errors = int(r.tool_errors, `${rp}.tool_errors`, 10_000_000);
+      if (tool_errors > tool_calls) bad(`${rp}.tool_errors`, "must not be more than tool_calls");
+      if (max_context > input + cache_write + cache_read) bad(`${rp}.max_context`, "must not be more than input + cache_write + cache_read");
+      const stamp = (v: unknown, path: string) => {
+        const s = str(v, path, 1, 40, STAMP_RE, "a timestamp ending in Z or an offset");
+        const d = new Date(s);
+        if (isNaN(d.getTime())) bad(path, "is not a real timestamp");
+        return d;
+      };
+      const first = stamp(r.first_at, `${rp}.first_at`), last = stamp(r.last_at, `${rp}.last_at`);
+      if (first.getTime() > last.getTime()) bad(`${rp}.first_at`, "must not be later than last_at");
+      if (first.toISOString().slice(0, 10) !== day) bad(`${rp}.first_at`, "must fall on day (UTC)");
+      if (last.toISOString().slice(0, 10) !== day) bad(`${rp}.last_at`, "must fall on day (UTC)");
+      if (last.getTime() > now + 600_000) bad(`${rp}.last_at`, "must not be in the future");
+      const rk = `${day}|${model}|${r.agent}`;
+      if (seen.has(rk)) bad(rp, "another row of this Conversation has the same day, model and agent");
+      seen.add(rk);
+      out.push({
+        conversation_id: id, day, model, agent: r.agent, account_email: "email" in r ? email(r.email, `${rp}.email`) : cemail,
+        project, machine, client_version: version, requests, input_tokens: input, cache_write_tokens: cache_write,
+        cache_read_tokens: cache_read, output_tokens: output, max_context, tool_calls, tool_errors,
+        first_at: first.toISOString(), last_at: last.toISOString(),
+      });
+    });
+  });
+  return out;
+}
+// Stores a validated batch of Conversation reports with one database call; returns counts, never stored data.
+async function ingest(body: any) {
+  const rows = validateIngest(body);
+  if (!rows.length) return { ok: true, conversations: 0, rows: 0, inserted: 0, updated: 0, unchanged: 0 };
+  const { data, error } = await db.rpc("claude_usage_ingest", { p_rows: rows });
+  if (error) throw new Error("Could not store the reports. Run the database script again if this persists. (" + error.message + ")");
+  return { ok: true, conversations: body.conversations.length, rows: rows.length, ...data };
+}
+
+// Insights' Conversation part on its own, optionally narrowed to one Project, Machine or set of models.
+// Filters are row level: only the matching rows count. Same privacy rules as history().
+async function conversations(body: any, role: Role) {
+  const days = Math.min(400, Math.max(1, Math.floor(Number(body.days) || 30)));
+  const tz = await validTz(body.tz);
+  const now = Date.now();
+  const iso = (t: number) => new Date(t).toISOString();
+  const p_since = iso(now - days * 86_400_000), p_until = iso(now);
+  const opts: Record<string, unknown> = { top: 25 };
+  const text = (v: unknown, name: string): string | null => {
+    if (v == null || v === "") return null;
+    if (typeof v !== "string" || v.length > 200) throw new Error(`${name} must be text of at most 200 characters.`);
+    return v;
+  };
+  let pr = text(body.project, "project");
+  let mc = text(body.machine, "machine");
+  // With names hidden, a viewer narrows by neutral label: map it back to the real name. A real name,
+  // an unknown label and an ambiguous label all give the same answer, so a guess cannot be confirmed.
+  const hidden = role === "viewer" && await hideNamesOn();
+  if (hidden && (pr || mc)) {
+    const { data: nm, error: ne } = await db.rpc("claude_usage_conversation_names", { p_since, p_until, p_personal: false });
+    if (ne || !nm) throw new Error("Conversation reports are not set up yet: run the database script again.");
+    if (pr) pr = await unlabel("pr", pr, nm.pr);
+    if (mc) mc = await unlabel("mc", mc, nm.mc);
+  }
+  if (pr) opts.pr = pr;
+  if (mc) opts.mc = mc;
+  if (body.models != null) {
+    const m = body.models;
+    if (!Array.isArray(m) || m.length < 1 || m.length > 50 || !m.every((x) => typeof x === "string" && x.length >= 1 && x.length <= 100))
+      throw new Error("models must list 1 to 50 model names of at most 100 characters.");
+    opts.models = m;
+  }
+  const { data, error } = await db.rpc("claude_usage_conversations_report", { p_since, p_until, p_tz: tz, p_personal: role === "owner", p_opts: opts });
+  if (error || !data) throw new Error("Conversation reports are not set up yet: run the database script again." + (error ? " (" + error.message + ")" : ""));
+  // Emails are for admins and the owner only.
+  if (!canEdit(role)) for (const k of ["top", "big"]) for (const x of (Array.isArray(data[k]) ? data[k] : [])) delete x.e;
+  if (hidden) await neutralize(data);
+  return { days, tz, now: iso(now), version: VERSION, conversations: data };
+}
+
+// Reporter key, Machines and hide names.
+// Read on every use so a replaced key stops (and a new one works) at once on every isolate.
+async function reporterKeyNow(): Promise<string> {
+  const { data, error } = await db.from("claude_usage_config").select("reporter_key").eq("id", 1).maybeSingle();
+  return error || !data ? "" : String(data.reporter_key || "");
+}
+// Fresh read of the hide names switch. Fails closed: when it cannot be read, names stay hidden.
+async function hideNamesOn(): Promise<boolean> {
+  const { data, error } = await db.from("claude_usage_config").select("prefs").eq("id", 1).maybeSingle();
+  if (error || !data) return true;
+  return data.prefs?.hide_names === true;
+}
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+let labelKey: CryptoKey | null = null;
+// A stable neutral label for a Project ("pr") or Machine ("mc") name: 30 bits of a keyed hash, so the
+// same name always gets the same label and nobody without the server secret can test a guessed name.
+async function neutral(kind: "pr" | "mc", name: unknown): Promise<string> {
+  if (typeof name !== "string" || name === "") return "";
+  if (!labelKey) labelKey = await crypto.subtle.importKey("raw", await hmac((await cfg()).seal, "neutral-names:v1"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const h = new Uint8Array(await crypto.subtle.sign("HMAC", labelKey, enc.encode(kind + "\u0000" + name)));
+  const bits = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 2;
+  let code = "";
+  for (let i = 5; i >= 0; i--) code += B32[(bits >>> (i * 5)) & 31];
+  return (kind === "pr" ? "Project " : "Machine ") + code;
+}
+// Replaces every Project and Machine name in a Conversation report with its neutral label (view-only callers).
+async function neutralize(C: any): Promise<void> {
+  const memo = new Map<string, string>();
+  const lab = async (kind: "pr" | "mc", name: unknown) => {
+    const key = kind + "\u0000" + String(name);
+    let v = memo.get(key);
+    if (v === undefined) { v = await neutral(kind, name); memo.set(key, v); }
+    return v;
+  };
+  for (const list of [C.top, C.big]) {
+    if (!Array.isArray(list)) continue;
+    for (const x of list) {
+      x.pr = await lab("pr", x.pr);
+      x.mc = x.k = await lab("mc", typeof x.k === "string" ? x.k : x.mc);
+    }
+  }
+  if (Array.isArray(C.projects)) for (const x of C.projects) x.pr = await lab("pr", x.pr);
+  if (Array.isArray(C.machines)) for (const x of C.machines) x.k = x.mc = await lab("mc", x.k);
+  // Neutral labels are not in the real order, so the order is rebuilt from the figures alone.
+  const sortBy = (list: any[], f: string) => list.sort((a, b) =>
+    (Number(b.wt) || 0) - (Number(a.wt) || 0) || (Number(b.tot) || 0) - (Number(a.tot) || 0) || (a[f] < b[f] ? -1 : a[f] > b[f] ? 1 : 0));
+  if (Array.isArray(C.projects)) sortBy(C.projects, "pr");
+  if (Array.isArray(C.machines)) sortBy(C.machines, "k");
+  C.hidden_names = true;
+}
+// Turns a neutral label back into the one real name it stands for. Anything else, including a real
+// name, a label nobody has and a label two names share, gives the same error.
+async function unlabel(kind: "pr" | "mc", v: string, names: unknown): Promise<string> {
+  const bad = new Error(kind === "pr" ? "Unknown Project." : "Unknown Machine.");
+  if (!(kind === "pr" ? /^Project [A-Z2-7]{6}$/ : /^Machine [A-Z2-7]{6}$/).test(v) || !Array.isArray(names)) throw bad;
+  const hits: string[] = [];
+  for (const n of names) if (typeof n === "string" && await neutral(kind, n) === v) hits.push(n);
+  if (hits.length !== 1) throw bad;
+  return hits[0];
+}
+// The Machines this caller may see: the owner sees all, everyone else only Machines with shared reports.
+async function machines(role: Role) {
+  const { data, error } = await db.rpc("claude_usage_machine_list", { p_personal: role === "owner" });
+  if (error || !data) throw new Error("Machines are not set up yet: run the database script again.");
+  return { now: data.now, machines: Array.isArray(data.machines) ? data.machines : [] };
+}
+const BAD_NAME = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{E0000}-\u{E007F}]/u;
+// Sets (or, when empty, clears) a Machine's display name. A Machine the caller cannot list is "unknown".
+async function renameMachine(body: any, role: Role) {
+  const noMachine = "That Machine does not exist.";
+  const badName = "A display name must be text of at most 60 characters, with no control or invisible characters.";
+  const name = body.name;
+  if (typeof name !== "string" || name.length < 1 || name.length > 200) throw new Error(noMachine);
+  if (typeof body.display_name !== "string") throw new Error(badName);
+  const d = body.display_name.trim();
+  if (d.length > 60 || BAD_NAME.test(d)) throw new Error(badName);
+  const list = (await machines(role)).machines;
+  if (!list.some((m: any) => m.k === name)) throw new Error(noMachine);
+  const { error } = await db.from("claude_usage_machines").update({ display_name: d }).eq("name", name);
+  if (error) throw new Error(error.message);
+  return { ok: true, k: name, d, mc: d || name };
+}
+// Switches hide names on or off. Stored in the preferences blob as hide_names: true, or removed.
+async function setHideNames(body: any) {
+  if (typeof body.on !== "boolean") throw new Error("on must be true or false.");
+  const { data, error } = await db.from("claude_usage_config").select("prefs").eq("id", 1).maybeSingle();
+  if (error) throw new Error(error.message);
+  const p: Record<string, unknown> = { ...(data?.prefs || {}) };
+  if (body.on) p.hide_names = true; else delete p.hide_names;
+  const up = await db.from("claude_usage_config").update({ prefs: p }).eq("id", 1);
+  if (up.error) throw new Error(up.error.message);
+  return { ok: true, hide_names: body.on };
 }
 
 Deno.serve(async (req) => {
@@ -579,17 +830,29 @@ Deno.serve(async (req) => {
   try {
     const key = req.headers.get("x-dashboard-key") || "";
     const { dash, view, owner, pub } = await cfg();
-    const role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : (!key && pub) ? "viewer" : null;
+    let role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : null;
+    // The Reporter key is read fresh, so replacing it takes effect at once on every isolate. The read happens only for
+    // a key of 32 to 200 letters, digits or . _ ~ - (generated keys are 48 hex characters), so random wrong keys cost nothing.
+    if (!role && key.length >= 32 && key.length <= 200 && /^[A-Za-z0-9._~-]+$/.test(key) && safeEq(key, await reporterKeyNow())) role = "reporter";
+    if (!role && !key && pub) role = "viewer";
     if (!role) return json({ error: "Wrong dashboard key." }, 401);
-    const body = await req.json().catch(() => ({}));
+    const text = await req.text();
+    if (text.length > MAX_BODY) return json({ error: "Request too large." }, 413);
+    let body: any = {};
+    try { body = JSON.parse(text); } catch { /* not JSON: treated as an empty request */ }
+    if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
+    // The Reporter key only sends Conversation reports: nothing else runs for it (no list, no provider calls).
+    if (role === "reporter") return body.action === "ingest" ? json(await ingest(body)) : json({ error: "This is a Reporter key. It can only send Conversation reports." }, 403);
     if (role === "viewer") {
       if (body.action === "ping") return json({ ok: true, role, version: VERSION });
       if (body.action === "list") return json(await list(!!body.force, role));
       if (body.action === "history") return json(await history(body.days, body.tz, role));
+      if (body.action === "conversations") return json(await conversations(body, role));
       return json({ error: "This is a view-only link." }, 403);
     }
     switch (body.action) {
       case "ping": return json({ ok: true, role, version: VERSION });
+      case "ingest": return json({ error: "Only the Reporter key can send Conversation reports." }, 403);
       case "get_view_key": return json({ view_key: view });
       case "rotate_view_key": {
         const nk = Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -597,6 +860,21 @@ Deno.serve(async (req) => {
         cfgCache = null;
         return json({ view_key: nk });
       }
+      case "get_reporter_key": {
+        const k = await reporterKeyNow();
+        if (!k) return json({ error: "The Reporter key is not set up yet: run the database script again." }, 400);
+        return json({ reporter_key: k });
+      }
+      case "rotate_reporter_key": {
+        const nk = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
+        const { error } = await db.from("claude_usage_config").update({ reporter_key: nk }).eq("id", 1);
+        if (error) throw new Error(error.message);
+        cfgCache = null;
+        return json({ reporter_key: nk });
+      }
+      case "machines": return json(await machines(role));
+      case "rename_machine": return json(await renameMachine(body, role));
+      case "set_hide_names": return json(await setHideNames(body));
       case "codex_start": return json(await codexStart());
       case "codex_cancel": return json({ ok: true });
       case "codex_finish": return json(await finishCodex(body.id, body.name, body.account_id, role, body.personal === true));
@@ -604,6 +882,7 @@ Deno.serve(async (req) => {
       case "finish": return json(await finish(body.name, body.code, body.account_id, role, body.personal === true));
       case "list": return json(await list(!!body.force, role));
       case "history": return json(await history(body.days, body.tz, role));
+      case "conversations": return json(await conversations(body, role));
       case "set_meta": {
         await assertVisible(body.id, role);
         const upd: Record<string, unknown> = {};
@@ -646,7 +925,14 @@ Deno.serve(async (req) => {
       case "set_prefs": {
         const p = body.prefs;
         if (!p || typeof p !== "object" || Array.isArray(p) || JSON.stringify(p).length > 4000) return json({ error: "bad prefs" }, 400);
-        await db.from("claude_usage_config").update({ prefs: p }).eq("id", 1);
+        // hide_names is changed only by set_hide_names: the stored value is kept whatever the body says.
+        const cur = await db.from("claude_usage_config").select("prefs").eq("id", 1).maybeSingle();
+        if (cur.error) throw new Error(cur.error.message);
+        const next: Record<string, unknown> = { ...p };
+        delete next.hide_names;
+        if (cur.data?.prefs?.hide_names === true) next.hide_names = true;
+        const up = await db.from("claude_usage_config").update({ prefs: next }).eq("id", 1);
+        if (up.error) throw new Error(up.error.message);
         return json({ ok: true });
       }
       case "delete": {

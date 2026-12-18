@@ -18,6 +18,15 @@ function loadSample() {
 function scenarioInput(sample, scenario) {
   const input = JSON.parse(JSON.stringify(sample.histories[scenario.history]));
   if (scenario.report) Object.assign(input.report, scenario.report);
+  /* Working hours: the report says which hours count (wh) and gives blocked minutes inside them (blkw).
+     The sample has no blkw, so a scenario with "wh" sets it to a fixed share of each row's blocked minutes. */
+  if (scenario.wh) {
+    input.report.wh = scenario.wh.hours;
+    const part = (x) => { x.blkw = Math.round(x.blk * scenario.wh.share); };
+    input.report.totals.forEach(part);
+    input.report.daily.forEach(part);
+    if (input.previous) input.previous.totals.forEach(part);
+  }
   return input;
 }
 
