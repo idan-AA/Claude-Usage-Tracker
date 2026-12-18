@@ -220,8 +220,6 @@ Why the function goes before the page: a new page against an older function show
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.
 3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html` and `_headers` (security headers).
 
-`worker/server.mjs` is the earlier worker-based prototype. Nothing uses it any more and it can be deleted.
-
 ## Running the tests
 
 The tests need Docker, the Supabase CLI (use a current version) and Node (for `npx deno`). They only ever talk to 127.0.0.1 or localhost, and they refuse to run otherwise. Nothing here touches the hosted project.
