@@ -1,0 +1,11 @@
+{
+  "oauthAccount": {
+    "accountUuid": "acc-9",
+    "emailAddress": "signed-in@example.test"
+  },
+  "knownAccounts": {
+    "acc-2": {
+      "emailAddress": "second@example.test"
+    }
+  }
+}
