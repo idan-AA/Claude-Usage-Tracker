@@ -59,7 +59,7 @@ Deno.test("X1 a normal Codex Account gets its Limits, availability, reset and no
   assertEquals(a.availability, { percent: 40, blocked: false, until: null });
   assertEquals(a.session_resets_at, CT.S);
   assertEquals(a.product_shares, []);
-  assert(a.usage && typeof a.usage === "object", "the raw response is still sent");
+  assert(!("usage" in a), "the raw response is not sent");
 });
 
 Deno.test("X2 the Session and Weekly limits decide Blocked and the reset time", OPTS, async () => {

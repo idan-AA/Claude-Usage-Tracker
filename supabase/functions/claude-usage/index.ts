@@ -14,8 +14,8 @@ const SCOPE = "user:inference user:profile user:sessions:claude_code user:mcp_se
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
-// Bump when the page needs something new from this function; the page warns when they don't match.
-const VERSION = 6;
+// Bump when the page needs something new from this function; the page warns when they don't match. 7: the account list sends Limits and no raw usage responses.
+const VERSION = 7;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -45,7 +45,7 @@ async function cfg() {
   cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", reporterCol: "reporter_key" in data, pub: !!data.public_view, at: Date.now() };
   return cfgCache;
 }
-type Role = "owner" | "admin" | "viewer" | "reporter";
+export type Role = "owner" | "admin" | "viewer" | "reporter";
 const canEdit = (role: Role) => role === "owner" || role === "admin";
 const canSee = (role: Role, acc: any) => role === "owner" || !acc?.personal;
 // Changes to one account: a personal account is "not found" for anyone but the owner.
@@ -367,6 +367,7 @@ async function codexUsage(acc: any) {
 // Precise percents are used when the provider gives them, so point totals are not rounded on every check.
 // The same rows feed the account cards (claudeCard, codexCard): claudeRows is the only code that reads a Claude usage response,
 // codexRows the only code that reads stored Codex windows. Blocked is decided once, in availabilityOf.
+// The account list never sends a raw usage response to anyone; the spend row (spendRow) goes to the owner and admins only.
 // When nothing changed since the last row, a new row is only written every IDLE_SNAPSHOT_MS, to save space.
 const SNAPSHOT_MS = 4 * 60_000;
 const IDLE_SNAPSHOT_MS = 30 * 60_000;
@@ -561,6 +562,13 @@ export function codexCard(usage: unknown): AccountCard {
   const session = limits.find((r) => r.kind === "session");
   return { limits, availability: availabilityOf(limits), session_resets_at: session ? session.resets_at : null, product_shares: [] };
 }
+export type SpendRow = { key: "spend"; label: string; kind: "spend"; percent: number; resets_at: null; used_usd: number };
+// The spend row (usage credits in dollars), exactly as history stores it, or null when the response has none.
+export function spendRow(usage: unknown): SpendRow | null {
+  const r = claudeRows(usage).find((x) => x.kind === "spend");
+  if (!r || !isNum(r.percent) || !isNum(r.facts.used_usd)) return null;
+  return { key: "spend", label: r.label, kind: "spend", percent: r.percent, resets_at: null, used_usd: r.facts.used_usd };
+}
 async function maybeSnapshot(acc: any, usage: unknown, upd: Record<string, unknown>) {
   const last = acc.last_snapshot_at ? new Date(acc.last_snapshot_at).getTime() : 0;
   const since = Date.now() - last;
@@ -624,7 +632,7 @@ async function refreshAccount(acc: any, force: boolean) {
   return { ...acc, ...upd };
 }
 
-function publicView(a: any, role: Role = "admin") {
+export function publicView(a: any, role: Role = "admin") {
   const admin = canEdit(role);
   const p = a.last_profile || {};
   const org = p.organization || {};
@@ -635,10 +643,12 @@ function publicView(a: any, role: Role = "admin") {
   return {
     id: a.id, name: a.name, email: admin ? a.account_email : "", kind: a.kind, tail: admin ? a.token_tail : "",
     provider: a.provider || "claude", plan: a.provider === "codex" ? ["Codex", p.plan].filter(Boolean).join(" / ") : plan, tier: org.rate_limit_tier || "",
-    usage: a.last_usage, fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
+    fetched_at: a.last_fetched_at, error: a.last_error, needs_reauth: !!a.needs_reauth,
     team: a.team || "", monthly_cost: !admin || a.monthly_cost == null ? null : Number(a.monthly_cost),
     personal: !!a.personal,
     ...(a.provider === "codex" ? codexCard(a.last_usage) : claudeCard(a.last_usage, admin)),
+    // Dollar figures go to the owner and admins only. The raw usage response goes to no one.
+    ...(admin ? { spend: a.provider === "codex" ? null : spendRow(a.last_usage) } : {}),
   };
 }
 
