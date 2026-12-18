@@ -3,6 +3,7 @@
 // The owner key can do everything the admin key can, and is the only key that sees personal accounts
 // (their cards, their history and their part of Insights). Every other key acts as if they don't exist.
 // The Reporter key can only send Conversation reports (action "ingest"); a Machine's Reporter uses it.
+// Admin and owner read and replace the Reporter key, list and rename Machines, and switch hide names on or off.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -14,7 +15,7 @@ const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
 // Bump when the page needs something new from this function; the page warns when they don't match.
-const VERSION = 5;
+const VERSION = 6;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -35,13 +36,13 @@ const b64 = (u: Uint8Array) => { let s = ""; for (const c of u) s += String.from
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (u: Uint8Array) => b64(u).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; reporter: string; reporterCol: boolean; pub: boolean; at: number } | null = null;
+let cfgCache: { seal: Uint8Array; dash: string; view: string; owner: string; reporterCol: boolean; pub: boolean; at: number } | null = null;
 async function cfg() {
   if (cfgCache && Date.now() - cfgCache.at < 60_000) return cfgCache;
   // select * so the function still works before the database script adds owner_key or reporter_key
   const { data, error } = await db.from("claude_usage_config").select("*").eq("id", 1).single();
   if (error || !data) throw new Error("config missing");
-  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", reporter: data.reporter_key || "", reporterCol: "reporter_key" in data, pub: !!data.public_view, at: Date.now() };
+  cfgCache = { seal: unb64(data.seal_key), dash: data.dashboard_key, view: data.view_key, owner: data.owner_key || "", reporterCol: "reporter_key" in data, pub: !!data.public_view, at: Date.now() };
   return cfgCache;
 }
 type Role = "owner" | "admin" | "viewer" | "reporter";
@@ -665,7 +666,9 @@ async function setupState() {
   const c = await db.from("claude_usage_conversations").select("conversation_id").limit(1);
   const mc = await db.from("claude_usage_machines").select("name").limit(1);
   const cr = await db.rpc("claude_usage_conversations_report", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_tz: "UTC", p_personal: false });
-  const v = { reconnect: !a.error, history: !h.error, report: !r.error, personal: !p.error && !r.error, conversations: !c.error && !mc.error && !cr.error && (await cfg()).reporterCol };
+  const ml = await db.rpc("claude_usage_machine_list", { p_personal: false });
+  const nm = await db.rpc("claude_usage_conversation_names", { p_since: new Date().toISOString(), p_until: new Date().toISOString(), p_personal: false });
+  const v = { reconnect: !a.error, history: !h.error, report: !r.error, personal: !p.error && !r.error, conversations: !c.error && !mc.error && !cr.error && (await cfg()).reporterCol, machines: !ml.error && !nm.error };
   setupCache = { v, at: Date.now() };
   return v;
 }
@@ -697,6 +700,8 @@ async function history(daysIn: unknown, tzIn: unknown, role: Role) {
   // The Conversation part never fails Insights: a missing table or function gives null. Emails are for admins and the owner only.
   const conversations = conv.error || !conv.data ? null : conv.data;
   if (conversations && !canEdit(role)) for (const x of (Array.isArray(conversations.top) ? conversations.top : [])) delete x.e;
+  // View-only callers get neutral Project and Machine labels when the hide names switch is on.
+  if (conversations && role === "viewer" && await hideNamesOn()) await neutralize(conversations);
   return {
     days, tz, now: iso(now), version: VERSION, report: cur.data, previous: prev.error ? null : prev.data, conversations,
     accounts: accs.map((a) => ({ id: a.id, name: a.name, provider: a.provider, team: a.team || "", monthly_cost: !canEdit(role) || a.monthly_cost == null ? null : Number(a.monthly_cost), plan: publicView(a).plan, personal: !!a.personal })),
@@ -806,13 +811,152 @@ async function ingest(body: any) {
   return { ok: true, conversations: body.conversations.length, rows: rows.length, ...data };
 }
 
+// Insights' Conversation part on its own, optionally narrowed to one Project, Machine or set of models.
+// Filters are row level: only the matching rows count. Same privacy rules as history().
+async function conversations(body: any, role: Role) {
+  const days = Math.min(400, Math.max(1, Math.floor(Number(body.days) || 30)));
+  const tz = await validTz(body.tz);
+  const now = Date.now();
+  const iso = (t: number) => new Date(t).toISOString();
+  const p_since = iso(now - days * 86_400_000), p_until = iso(now);
+  const opts: Record<string, unknown> = { top: 25 };
+  const text = (v: unknown, name: string): string | null => {
+    if (v == null || v === "") return null;
+    if (typeof v !== "string" || v.length > 200) throw new Error(`${name} must be text of at most 200 characters.`);
+    return v;
+  };
+  let pr = text(body.project, "project");
+  let mc = text(body.machine, "machine");
+  // With names hidden, a viewer narrows by neutral label: map it back to the real name. A real name,
+  // an unknown label and an ambiguous label all give the same answer, so a guess cannot be confirmed.
+  const hidden = role === "viewer" && await hideNamesOn();
+  if (hidden && (pr || mc)) {
+    const { data: nm, error: ne } = await db.rpc("claude_usage_conversation_names", { p_since, p_until, p_personal: false });
+    if (ne || !nm) throw new Error("Conversation reports are not set up yet: run the database script again.");
+    if (pr) pr = await unlabel("pr", pr, nm.pr);
+    if (mc) mc = await unlabel("mc", mc, nm.mc);
+  }
+  if (pr) opts.pr = pr;
+  if (mc) opts.mc = mc;
+  if (body.models != null) {
+    const m = body.models;
+    if (!Array.isArray(m) || m.length < 1 || m.length > 50 || !m.every((x) => typeof x === "string" && x.length >= 1 && x.length <= 100))
+      throw new Error("models must list 1 to 50 model names of at most 100 characters.");
+    opts.models = m;
+  }
+  const { data, error } = await db.rpc("claude_usage_conversations_report", { p_since, p_until, p_tz: tz, p_personal: role === "owner", p_opts: opts });
+  if (error || !data) throw new Error("Conversation reports are not set up yet: run the database script again." + (error ? " (" + error.message + ")" : ""));
+  // Emails are for admins and the owner only.
+  if (!canEdit(role)) for (const k of ["top", "big"]) for (const x of (Array.isArray(data[k]) ? data[k] : [])) delete x.e;
+  if (hidden) await neutralize(data);
+  return { days, tz, now: iso(now), version: VERSION, conversations: data };
+}
+
+// Reporter key, Machines and hide names.
+// Read on every use so a replaced key stops (and a new one works) at once on every isolate.
+async function reporterKeyNow(): Promise<string> {
+  const { data, error } = await db.from("claude_usage_config").select("reporter_key").eq("id", 1).maybeSingle();
+  return error || !data ? "" : String(data.reporter_key || "");
+}
+// Fresh read of the hide names switch. Fails closed: when it cannot be read, names stay hidden.
+async function hideNamesOn(): Promise<boolean> {
+  const { data, error } = await db.from("claude_usage_config").select("prefs").eq("id", 1).maybeSingle();
+  if (error || !data) return true;
+  return data.prefs?.hide_names === true;
+}
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+let labelKey: CryptoKey | null = null;
+// A stable neutral label for a Project ("pr") or Machine ("mc") name: 30 bits of a keyed hash, so the
+// same name always gets the same label and nobody without the server secret can test a guessed name.
+async function neutral(kind: "pr" | "mc", name: unknown): Promise<string> {
+  if (typeof name !== "string" || name === "") return "";
+  if (!labelKey) labelKey = await crypto.subtle.importKey("raw", await hmac((await cfg()).seal, "neutral-names:v1"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const h = new Uint8Array(await crypto.subtle.sign("HMAC", labelKey, enc.encode(kind + "\u0000" + name)));
+  const bits = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 2;
+  let code = "";
+  for (let i = 5; i >= 0; i--) code += B32[(bits >>> (i * 5)) & 31];
+  return (kind === "pr" ? "Project " : "Machine ") + code;
+}
+// Replaces every Project and Machine name in a Conversation report with its neutral label (view-only callers).
+async function neutralize(C: any): Promise<void> {
+  const memo = new Map<string, string>();
+  const lab = async (kind: "pr" | "mc", name: unknown) => {
+    const key = kind + "\u0000" + String(name);
+    let v = memo.get(key);
+    if (v === undefined) { v = await neutral(kind, name); memo.set(key, v); }
+    return v;
+  };
+  for (const list of [C.top, C.big]) {
+    if (!Array.isArray(list)) continue;
+    for (const x of list) {
+      x.pr = await lab("pr", x.pr);
+      x.mc = x.k = await lab("mc", typeof x.k === "string" ? x.k : x.mc);
+    }
+  }
+  if (Array.isArray(C.projects)) for (const x of C.projects) x.pr = await lab("pr", x.pr);
+  if (Array.isArray(C.machines)) for (const x of C.machines) x.k = x.mc = await lab("mc", x.k);
+  // Neutral labels are not in the real order, so the order is rebuilt from the figures alone.
+  const sortBy = (list: any[], f: string) => list.sort((a, b) =>
+    (Number(b.wt) || 0) - (Number(a.wt) || 0) || (Number(b.tot) || 0) - (Number(a.tot) || 0) || (a[f] < b[f] ? -1 : a[f] > b[f] ? 1 : 0));
+  if (Array.isArray(C.projects)) sortBy(C.projects, "pr");
+  if (Array.isArray(C.machines)) sortBy(C.machines, "k");
+  C.hidden_names = true;
+}
+// Turns a neutral label back into the one real name it stands for. Anything else, including a real
+// name, a label nobody has and a label two names share, gives the same error.
+async function unlabel(kind: "pr" | "mc", v: string, names: unknown): Promise<string> {
+  const bad = new Error(kind === "pr" ? "Unknown Project." : "Unknown Machine.");
+  if (!(kind === "pr" ? /^Project [A-Z2-7]{6}$/ : /^Machine [A-Z2-7]{6}$/).test(v) || !Array.isArray(names)) throw bad;
+  const hits: string[] = [];
+  for (const n of names) if (typeof n === "string" && await neutral(kind, n) === v) hits.push(n);
+  if (hits.length !== 1) throw bad;
+  return hits[0];
+}
+// The Machines this caller may see: the owner sees all, everyone else only Machines with shared reports.
+async function machines(role: Role) {
+  const { data, error } = await db.rpc("claude_usage_machine_list", { p_personal: role === "owner" });
+  if (error || !data) throw new Error("Machines are not set up yet: run the database script again.");
+  return { now: data.now, machines: Array.isArray(data.machines) ? data.machines : [] };
+}
+const BAD_NAME = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\u{E0000}-\u{E007F}]/u;
+// Sets (or, when empty, clears) a Machine's display name. A Machine the caller cannot list is "unknown".
+async function renameMachine(body: any, role: Role) {
+  const noMachine = "That Machine does not exist.";
+  const badName = "A display name must be text of at most 60 characters, with no control or invisible characters.";
+  const name = body.name;
+  if (typeof name !== "string" || name.length < 1 || name.length > 200) throw new Error(noMachine);
+  if (typeof body.display_name !== "string") throw new Error(badName);
+  const d = body.display_name.trim();
+  if (d.length > 60 || BAD_NAME.test(d)) throw new Error(badName);
+  const list = (await machines(role)).machines;
+  if (!list.some((m: any) => m.k === name)) throw new Error(noMachine);
+  const { error } = await db.from("claude_usage_machines").update({ display_name: d }).eq("name", name);
+  if (error) throw new Error(error.message);
+  return { ok: true, k: name, d, mc: d || name };
+}
+// Switches hide names on or off. Stored in the preferences blob as hide_names: true, or removed.
+async function setHideNames(body: any) {
+  if (typeof body.on !== "boolean") throw new Error("on must be true or false.");
+  const { data, error } = await db.from("claude_usage_config").select("prefs").eq("id", 1).maybeSingle();
+  if (error) throw new Error(error.message);
+  const p: Record<string, unknown> = { ...(data?.prefs || {}) };
+  if (body.on) p.hide_names = true; else delete p.hide_names;
+  const up = await db.from("claude_usage_config").update({ prefs: p }).eq("id", 1);
+  if (up.error) throw new Error(up.error.message);
+  return { ok: true, hide_names: body.on };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   try {
     const key = req.headers.get("x-dashboard-key") || "";
-    const { dash, view, owner, reporter, pub } = await cfg();
-    const role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : safeEq(key, reporter) ? "reporter" : (!key && pub) ? "viewer" : null;
+    const { dash, view, owner, pub } = await cfg();
+    let role: Role | null = safeEq(key, owner) ? "owner" : safeEq(key, dash) ? "admin" : safeEq(key, view) ? "viewer" : null;
+    // The Reporter key is read fresh, so replacing it takes effect at once on every isolate. The read happens only for
+    // a key of 32 to 200 letters, digits or . _ ~ - (generated keys are 48 hex characters), so random wrong keys cost nothing.
+    if (!role && key.length >= 32 && key.length <= 200 && /^[A-Za-z0-9._~-]+$/.test(key) && safeEq(key, await reporterKeyNow())) role = "reporter";
+    if (!role && !key && pub) role = "viewer";
     if (!role) return json({ error: "Wrong dashboard key." }, 401);
     const text = await req.text();
     if (text.length > MAX_BODY) return json({ error: "Request too large." }, 413);
@@ -825,6 +969,7 @@ Deno.serve(async (req) => {
       if (body.action === "ping") return json({ ok: true, role, version: VERSION });
       if (body.action === "list") return json(await list(!!body.force, role));
       if (body.action === "history") return json(await history(body.days, body.tz, role));
+      if (body.action === "conversations") return json(await conversations(body, role));
       return json({ error: "This is a view-only link." }, 403);
     }
     switch (body.action) {
@@ -837,6 +982,21 @@ Deno.serve(async (req) => {
         cfgCache = null;
         return json({ view_key: nk });
       }
+      case "get_reporter_key": {
+        const k = await reporterKeyNow();
+        if (!k) return json({ error: "The Reporter key is not set up yet: run the database script again." }, 400);
+        return json({ reporter_key: k });
+      }
+      case "rotate_reporter_key": {
+        const nk = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
+        const { error } = await db.from("claude_usage_config").update({ reporter_key: nk }).eq("id", 1);
+        if (error) throw new Error(error.message);
+        cfgCache = null;
+        return json({ reporter_key: nk });
+      }
+      case "machines": return json(await machines(role));
+      case "rename_machine": return json(await renameMachine(body, role));
+      case "set_hide_names": return json(await setHideNames(body));
       case "codex_start": return json(await codexStart());
       case "codex_cancel": return json({ ok: true });
       case "codex_finish": return json(await finishCodex(body.id, body.name, body.account_id, role, body.personal === true));
@@ -844,6 +1004,7 @@ Deno.serve(async (req) => {
       case "finish": return json(await finish(body.name, body.code, body.account_id, role, body.personal === true));
       case "list": return json(await list(!!body.force, role));
       case "history": return json(await history(body.days, body.tz, role));
+      case "conversations": return json(await conversations(body, role));
       case "set_meta": {
         await assertVisible(body.id, role);
         const upd: Record<string, unknown> = {};
@@ -886,7 +1047,14 @@ Deno.serve(async (req) => {
       case "set_prefs": {
         const p = body.prefs;
         if (!p || typeof p !== "object" || Array.isArray(p) || JSON.stringify(p).length > 4000) return json({ error: "bad prefs" }, 400);
-        await db.from("claude_usage_config").update({ prefs: p }).eq("id", 1);
+        // hide_names is changed only by set_hide_names: the stored value is kept whatever the body says.
+        const cur = await db.from("claude_usage_config").select("prefs").eq("id", 1).maybeSingle();
+        if (cur.error) throw new Error(cur.error.message);
+        const next: Record<string, unknown> = { ...p };
+        delete next.hide_names;
+        if (cur.data?.prefs?.hide_names === true) next.hide_names = true;
+        const up = await db.from("claude_usage_config").update({ prefs: next }).eq("id", 1);
+        if (up.error) throw new Error(up.error.message);
         return json({ ok: true });
       }
       case "delete": {

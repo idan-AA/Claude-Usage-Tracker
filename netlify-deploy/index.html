@@ -115,6 +115,7 @@ select.btn { padding-right: 8px; background: var(--surface); color: var(--text);
 .fill { height: 100%; border-radius: 999px; transition: width .5s ease; }
 .reset { font-size: 12px; color: var(--muted); min-height: 1em; }
 .limit { color: var(--bad); font-weight: 600; }
+.fc-soon { color: var(--warn-text); font-weight: 600; }
 .mtag { font-size: 11px; font-weight: 500; color: var(--muted); background: var(--surface-2); padding: 0 7px; border-radius: 999px; margin-left: 4px; white-space: nowrap; }
 .badge.personal { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
 .check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; font-size: 14px; }
@@ -175,6 +176,7 @@ dialog::backdrop { background: rgba(20,15,10,.5); }
 .tile .k { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .tile .dlt { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .recs { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.ins-sec.find-hl { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tbl-wrap { overflow-x: auto; }
 table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -279,6 +281,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
         <option value="hourly">Usage by weekday and hour</option>
         <option value="windows">Every limit window</option>
         <option value="events">Times blocked by a limit</option>
+        <option value="conv">Top Conversations</option>
+        <option value="conv_projects">Usage by Project</option>
+        <option value="conv_models">Model mix</option>
       </select>
     </div>
     <div id="insBody"></div>
@@ -353,6 +358,29 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
     <p class="note">The monthly price of each subscription turns usage into cost per use and unused spend. Teams group accounts in Insights. Changes save as you type.</p>
     <div class="cost-row hint-muted"><span>Account</span><span>Team</span><span>Monthly cost ($)</span></div>
     <div id="costList" class="opt-list"></div>
+    <section id="machBox" aria-labelledby="machTitle">
+      <h3 class="th-head" id="machTitle">Machines</h3>
+      <p class="note">Each Machine runs the Reporter, which sends Conversation reports after each turn in Claude Code. Set one up with the command below.</p>
+      <div class="th-row"><label for="machKey">Reporter key</label>
+        <input class="field" id="machKey" type="password" readonly spellcheck="false" style="width:auto;flex:1;min-width:0;font-family:ui-monospace,monospace" autocomplete="off" data-1p-ignore data-lpignore="true">
+      </div>
+      <div class="dlg-actions" style="justify-content:flex-start;flex-wrap:wrap">
+        <button class="btn small" id="machKeyShow" type="button" aria-pressed="false">Show key</button>
+        <button class="btn small" id="machKeyCopy" type="button">Copy key</button>
+        <button class="btn small" id="machKeyNew" type="button">Replace key</button>
+      </div>
+      <label for="machCmd" class="hint-muted" style="display:block;margin-top:10px;font-size:13px">Setup command: run it in a terminal on the Machine (Node 18 or later)</label>
+      <textarea class="field" id="machCmd" rows="4" readonly spellcheck="false" style="width:100%;font-family:ui-monospace,monospace;font-size:12px;resize:vertical" data-1p-ignore data-lpignore="true"></textarea>
+      <div class="dlg-actions" style="justify-content:flex-start;flex-wrap:wrap">
+        <button class="btn small" id="machCmdCopy" type="button">Copy command</button>
+      </div>
+      <p class="note">Add <code>--machine "a name"</code> to choose the Machine's name; running it again is safe. Then finish a turn in Claude Code and the Machine shows below. Full steps: <a href="https://github.com/idan-AA/Claude-Usage-Tracker#setting-up-the-reporter-on-a-machine" target="_blank" rel="noopener">Setting up the Reporter on a Machine</a>.</p>
+      <div id="machList" class="opt-list" style="margin-top:8px"></div>
+      <h3 class="th-head">Names on view-only links</h3>
+      <label class="th-row" style="cursor:pointer"><input type="checkbox" id="hideNames"> Hide Project and Machine names from view-only links</label>
+      <p class="note">Viewers then see neutral labels such as "Project 7QKD2M" instead. Admins and the owner always see the real names. Open view-only pages change when they reload.</p>
+      <div class="share-status" id="machStatus" role="status"></div>
+    </section>
     <h3 class="th-head">Suggestions</h3>
     <p class="note">When an account counts as underused or as needing more room. Applies for everyone who views Insights.</p>
     <div class="th-row">
@@ -363,8 +391,26 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
     <div class="th-row">
       <label for="thMore">Needs more at</label>
       <input class="field" id="thMore" type="number" min="0" max="168" step="0.5" inputmode="decimal" autocomplete="off" data-1p-ignore data-lpignore="true">
-      <span>blocked hours a week or more (a weekly limit hit always counts)</span>
+      <span>blocked hours a week in working hours or more (a weekly limit hit always counts)</span>
     </div>
+    <h3 class="th-head">Working hours</h3>
+    <p class="note">Blocked hours are also counted only inside these hours, so time at 100% at night or on days off does not count as time lost. Applies for everyone; each person sees them in their own time zone.</p>
+    <div role="group" aria-label="Working days" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:14px">
+      <label><input type="checkbox" data-wh-day="1"> Mon</label>
+      <label><input type="checkbox" data-wh-day="2"> Tue</label>
+      <label><input type="checkbox" data-wh-day="3"> Wed</label>
+      <label><input type="checkbox" data-wh-day="4"> Thu</label>
+      <label><input type="checkbox" data-wh-day="5"> Fri</label>
+      <label><input type="checkbox" data-wh-day="6"> Sat</label>
+      <label><input type="checkbox" data-wh-day="7"> Sun</label>
+    </div>
+    <div class="th-row">
+      <label for="whFrom">From</label>
+      <input class="field" id="whFrom" type="time" step="60" style="width:140px" aria-label="Working hours start" autocomplete="off" data-1p-ignore data-lpignore="true">
+      <span>to</span>
+      <input class="field" id="whTo" type="time" step="60" style="width:140px" aria-label="Working hours end" autocomplete="off" data-1p-ignore data-lpignore="true">
+    </div>
+    <p class="note" id="whNote" role="status"></p>
     <div class="share-status" id="costStatus" role="status"></div>
     <div class="dlg-actions"><button class="btn primary" id="costDone" type="button">Done</button></div>
   </div>
@@ -460,6 +506,7 @@ function lock(msg) {
   if ($("addDlg").open) $("addDlg").close();
   if ($("costDlg").open) $("costDlg").close();
   if (INS.open) showIns(false);
+  INS.data = null; INS.conv = null; INS.seq++;
   showGate(msg);
 }
 $("gateForm").addEventListener("submit", async (ev) => {
@@ -643,9 +690,120 @@ function fiveHourReset(a) {
   const t = a.session_resets_at ? new Date(a.session_resets_at).getTime() : NaN;
   return isNaN(t) ? null : t;
 }
+/* Weekly limit forecast. Pace = weekly points gained over the last FC_DAYS local days (today up to now),
+   per minute of time the account was tracked and not Blocked; that is points per Active hour times Active hours a day.
+   The page fetches the days in the background with the existing history action; the Insights forecast column reads the same result. */
+const FC_DAYS = 7, FC_MIN_ACT = 120, FC_MIN_POINTS = 5, FC_MIN_TRACKED = 1440, FC_STALE_MS = 3600000, FC_REFRESH_MS = 1800000;
+const FC = { key: null, at: 0, busy: false, err: false, rows: null };
+/* Pure: same inputs, same output (local days follow the runtime's time zone, which is the viewer's).
+   in:  { pct, resetsAt, now, fetchedAt, blocked, blockedUntil, days: [{ d: "YYYY-MM-DD", w, act, blk }] }, times in ms
+   out: { state: "blocked", until } | { state: "none", why: "stale" | "no_window" | "too_little", ... }
+        | { state: "eta", eta, ... } | { state: "after_reset", atReset, ... }
+        with points, activeMin, blockedMin, trackedMin (and perActiveHour, activeHoursPerDay once there is enough data) */
+function weeklyForecast(inp) {
+  const now = inp.now, pct = inp.pct, resetsAt = inp.resetsAt;
+  if (inp.blocked || (isNum(pct) && pct >= 100)) {
+    return { state: "blocked", until: inp.blockedUntil != null ? inp.blockedUntil : (isNum(pct) && pct >= 100 && isNum(resetsAt) ? resetsAt : null) };
+  }
+  if (!isNum(inp.fetchedAt) || now - inp.fetchedAt > FC_STALE_MS) return { state: "none", why: "stale" };
+  if (!isNum(pct) || !isNum(resetsAt) || resetsAt <= now) return { state: "none", why: "no_window" };
+  const keys = new Set(), today = localKey(new Date(now));
+  for (let i = 0; i < FC_DAYS; i++) { const t = new Date(now); t.setHours(0, 0, 0, 0); t.setDate(t.getDate() - i); keys.add(localKey(t)); }
+  let W = 0, A = 0, B = 0, T = 0;
+  const seen = new Set();
+  (inp.days || []).forEach((x) => {
+    if (!x || !keys.has(x.d) || seen.has(x.d)) return;
+    seen.add(x.d);
+    const s = new Date(x.d + "T00:00:00"), e = new Date(s);
+    e.setDate(e.getDate() + 1);
+    T += ((x.d === today ? now : e.getTime()) - s.getTime()) / 60000;
+    W += Number(x.w) || 0; A += Number(x.act) || 0; B += Number(x.blk) || 0;
+  });
+  const avail = T - B;
+  const stats = { points: W, activeMin: A, blockedMin: B, trackedMin: avail };
+  if (A < FC_MIN_ACT || W < FC_MIN_POINTS || avail < FC_MIN_TRACKED) return Object.assign({ state: "none", why: "too_little" }, stats);
+  const rate = W / avail; /* points per minute */
+  stats.perActiveHour = W / (A / 60);
+  stats.activeHoursPerDay = (A / 60) / (avail / 1440);
+  const eta = now + (100 - pct) / rate * 60000;
+  if (eta < resetsAt) return Object.assign({ state: "eta", eta }, stats);
+  return Object.assign({ state: "after_reset", atReset: pct + rate * (resetsAt - now) / 60000 }, stats);
+}
+/* the Account's Weekly limit right now: the Limit the function marks as weekly */
+function weeklyMeterOf(a) {
+  if (!a) return null;
+  if (!Array.isArray(a.limits)) return null;
+  const r = a.limits.find((x) => x && x.kind === "weekly" && isNum(x.percent));
+  return r ? { key: r.key, p: r.percent, resetsAt: r.resets_at || null } : null;
+}
+function forecastFor(a) {
+  if (!a) return { state: "none", why: "not_tracked" };
+  const wk = weeklyMeterOf(a), av = avail(a);
+  const ready = FC.key === state.key && FC.rows != null;
+  const f = weeklyForecast({
+    pct: wk ? wk.p : null, resetsAt: wk && wk.resetsAt ? new Date(wk.resetsAt).getTime() : null, now: Date.now(),
+    fetchedAt: a.fetched_at && !a.error ? new Date(a.fetched_at).getTime() : null, blocked: av.limited, blockedUntil: av.until,
+    days: ready ? (FC.rows.get(a.id) || []) : []
+  });
+  if (!ready && f.state === "none" && f.why === "too_little") return { state: "none", why: FC.err ? "unavailable" : "loading" };
+  return f;
+}
+function fcTip(f) {
+  if (f.state === "none") return ({ too_little: "Too little activity in the last 7 days to forecast.", no_window: "No weekly limit window is running.",
+    stale: "No fresh usage data for this account.", loading: "Loading the forecast…", unavailable: "The forecast could not be loaded. It tries again every 30 minutes.",
+    not_tracked: "" })[f.why] || "";
+  if (f.state === "blocked") return "Blocked now, so there is no forecast.";
+  return "Based on the last 7 days: " + Math.round(f.points) + " weekly points in " + hrs(f.activeMin) + " of active time, about " +
+    (Math.round(f.activeHoursPerDay * 10) / 10) + " active hours a day" + (f.blockedMin > 0 ? ", not counting " + hrs(f.blockedMin) + " blocked" : "") + "." +
+    (f.state === "after_reset" ? " About " + Math.min(99, Math.round(f.atReset)) + "% by the reset." : "");
+}
+/* the line under the card's weekly meter; "" when there is nothing to show */
+function forecastLineHtml(a) {
+  const f = forecastFor(a);
+  if (f.state === "eta") return '<div class="reset fc-soon" title="' + esc(fcTip(f)) + '">Weekly limit at this pace: ' + esc(fmtClock(new Date(f.eta), true)) + " (in " + esc(relText(f.eta - Date.now())) + ")</div>";
+  if (f.state === "after_reset") return '<div class="reset" title="' + esc(fcTip(f)) + '">Weekly limit at this pace: not before the reset (about ' + Math.min(99, Math.round(f.atReset)) + "% by then)</div>";
+  return "";
+}
+/* the Insights "Reaches weekly limit" cell, for an account id from the report */
+function fcCellHtml(id) {
+  const f = forecastFor(state.accounts.find((x) => x.id === id));
+  const tip = fcTip(f);
+  const wrap = (cls, txt) => '<span' + (cls ? ' class="' + cls + '"' : "") + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(txt) + "</span>";
+  if (f.state === "eta") return wrap("fc-soon", fmtClock(new Date(f.eta), true));
+  if (f.state === "after_reset") return wrap("", "Not before reset");
+  if (f.state === "blocked") return wrap("", f.until != null ? "Blocked until " + fmtClock(new Date(f.until), true) : "Blocked");
+  return wrap("", "\u2013"); /* the same empty-cell mark the table already uses */
+}
+/* background fetch of the last FC_DAYS local days for every account; never toasts or signs out */
+async function loadForecast() {
+  if (FC.busy || state.key == null) return;
+  FC.busy = true;
+  const key = state.key;
+  let tz = "UTC";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) {}
+  try {
+    const d = await call("history", { days: FC_DAYS + 1, tz });
+    if (!d.report) throw new Error("no report");
+    const rows = new Map();
+    (Array.isArray(d.report.daily) ? d.report.daily : []).forEach((x) => {
+      if (!rows.has(x.a)) rows.set(x.a, []);
+      rows.get(x.a).push({ d: x.d, w: x.w, act: x.act, blk: x.blk });
+    });
+    FC.rows = rows; FC.err = false;
+  } catch (e) {
+    if (FC.key !== key) FC.rows = null;
+    FC.err = true;
+  } finally {
+    FC.busy = false; FC.key = key; FC.at = Date.now();
+  }
+  if (key !== state.key) return;
+  render();
+  /* redraw Insights only when it shows this range's report, not while it is loading or showing an error */
+  if (INS.open && INS.data && INS.data.days === Number($("insDays").value) && !$("insBody").querySelector(".dlg-busy, .dlg-err")) renderIns();
+}
 
 /* rendering */
-function meterHtml(m) {
+function meterHtml(m, extra) {
   const v = m.v;
   const hasPct = isNum(v.utilization);
   const p = hasPct ? v.utilization : 0;
@@ -663,7 +821,7 @@ function meterHtml(m) {
   if (m.noSession) resetEl = '<div class="reset">No active session</div>';
   else if (v.resets_at && !m.extra) resetEl = '<div class="reset" data-reset="' + esc(v.resets_at) + '">' + esc(resetText(v.resets_at)) + "</div>";
   return '<div class="meter ' + level(p) + '" data-mkey="' + esc(m.key) + '"><div class="meter-top"><span>' + esc(m.label) + tag + limit + '</span><span class="pc">' + esc(fmtPct(p)) +
-    '</span></div><div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + esc(w) + '" aria-label="' + esc(m.label) + '"><div class="fill" style="width:' + w + '%"></div></div>' + credits + resetEl + "</div>";
+    '</span></div><div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + esc(w) + '" aria-label="' + esc(m.label) + '"><div class="fill" style="width:' + w + '%"></div></div>' + credits + resetEl + (extra || "") + "</div>";
 }
 const PENCIL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
 
@@ -689,7 +847,8 @@ function sortedAccounts() {
 }
 function cardHtml(a) {
   const admin = isAdmin();
-  const meters = buildMeters(a).map(meterHtml).join("");
+  const wkKey = (weeklyMeterOf(a) || {}).key, fcLine = forecastLineHtml(a);
+  const meters = buildMeters(a).map((m) => meterHtml(m, m.key === wkKey ? fcLine : "")).join("");
   const bd = hiddenSet().has("breakdown") ? "" : breakdownHtml(a);
   let body;
   if (meters || bd) body = (meters ? '<div class="meters">' + meters + "</div>" : "") + bd;
@@ -737,6 +896,8 @@ function setupBanner() {
   if (limitsMissing()) return "The Supabase function is older than this page, so account limits are not shown. Redeploy supabase/functions/claude-usage, then reload.";
   const st = sv.setup || {};
   if (st.reconnect === false || st.history === false || st.report === false || st.personal === false || st.conversations === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
+  if (st.machines === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
+  if (!(sv.version >= 6)) return "The Supabase function is older than this page, so Machines in Costs & teams and hiding names from view-only links are not available. Redeploy supabase/functions/claude-usage, then reload.";
   return "";
 }
 function errorHtml(a) {
@@ -802,6 +963,7 @@ async function load(force) {
     if (prefsTimer == null) state.prefs = data.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs) ? data.prefs : {};
     state.lastRefresh = Date.now();
     render();
+    if (FC.key !== state.key || Date.now() - FC.at > FC_REFRESH_MS) loadForecast();
   } catch (e) { handleErr(e); }
   finally {
     state.loading = false; rb.disabled = false; rb.textContent = "Refresh";
@@ -1181,6 +1343,9 @@ function insAccounts(d) {
   (d.accounts || []).forEach((a) => out.set(a.id, { id: a.id, name: a.name, provider: a.provider, plan: a.plan || (out.get(a.id) || {}).plan || "", team: a.team || "", cost: a.monthly_cost, removed: false }));
   return out;
 }
+/* Claude and Codex limits are not comparable, so Capacity and Points are counted per provider (fixed order). Anything that is not "codex" is Claude. */
+const PROVS = [["claude", "Claude"], ["codex", "Codex"]];
+function provOf(acc) { return acc && acc.provider === "codex" ? "codex" : "claude"; }
 function inFilter(acc) {
   const f = INS.filter;
   if (!f) return true;
@@ -1197,6 +1362,28 @@ function thresholds() {
   return { under: n(p.ins_under, TH_DEFAULT.under, 0, 100), moreH: n(p.ins_more_h, TH_DEFAULT.moreH, 0, 168) };
 }
 
+/* working hours (ticket #10), set by an admin under Costs & teams and shared by everyone. Same rules as the database report:
+   work_days = ISO weekdays 1 (Mon) to 7 (Sun), work_from and work_to = "HH:MM"; anything invalid falls back to the default */
+const WH_DEFAULT = { days: [1, 2, 3, 4, 5], from: "09:00", to: "18:00" };
+const WH_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+function workHours(p) {
+  p = p && typeof p === "object" ? p : {};
+  const days = Array.isArray(p.work_days) ? Array.from(new Set(p.work_days.filter((x) => typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 7))).sort((x, y) => x - y) : [];
+  return { days: days.length ? days : WH_DEFAULT.days.slice(),
+    from: typeof p.work_from === "string" && WH_TIME.test(p.work_from) ? p.work_from : WH_DEFAULT.from,
+    to: typeof p.work_to === "string" && WH_TIME.test(p.work_to) ? p.work_to : WH_DEFAULT.to };
+}
+function whLabel(wh) {
+  const ds = wh.days;
+  let days;
+  if (ds.length === 7) days = "every day";
+  else if (ds.length >= 3 && ds[ds.length - 1] - ds[0] === ds.length - 1) days = DOW[ds[0] - 1] + " to " + DOW[ds[ds.length - 1] - 1];
+  else days = ds.map((x) => DOW[x - 1]).join(", ");
+  const times = wh.to > wh.from ? wh.from + " to " + wh.to : wh.to < wh.from ? wh.from + " to " + wh.to + " the next day" : "24 hours from " + wh.from;
+  return days + ", " + times;
+}
+let whDirty = false;
+
 function computeIns(d) {
   const R = d.report, P = d.previous;
   const accs = insAccounts(d);
@@ -1204,6 +1391,7 @@ function computeIns(d) {
   const now = new Date(d.now).getTime(), since = new Date(R.since).getTime();
   const days = d.days;
   const th = thresholds();
+  const hasW = !!(R.wh && typeof R.wh === "object");
   const totals = (R.totals || []).filter((t) => keep(t.a));
   /* trends only when tracking already ran for the whole previous period */
   const prevTracked = P && R.first_at && new Date(R.first_at).getTime() <= new Date(R.since).getTime() - days * 86400000 + 86400000;
@@ -1255,32 +1443,45 @@ function computeIns(d) {
     const toLimit = ss.filter((w) => w.hit).map((w) => (new Date(w.hit).getTime() - (w.end - (w.mins || 300) * 60000)) / 60000).filter((m) => m >= 0);
     const avgWk = wkDone.length ? avg(wkDone.map((w) => w.peak)) : (cur ? cur.peak : null);
     const blkPerWeek = t.blk / Math.max(1, tracked / 7);
+    const blkwPerWeek = hasW ? (t.blkw || 0) / Math.max(1, tracked / 7) : blkPerWeek;
     const pt = ptot ? ptot.find((x) => x.a === t.a) : null;
     const periodCost = a.cost != null ? a.cost * tracked / 30.44 : null;
     let sugg = "ok", why = "Usage fits the plan.";
-    if (blkPerWeek >= th.moreH * 60 || t.hw > 0) { sugg = "more"; why = "Blocked " + hrs(blkPerWeek) + " a week on average" + (t.hw ? " and hit the weekly limit " + t.hw + "×" : "") + "."; }
+    if (blkwPerWeek >= th.moreH * 60 || t.hw > 0) { sugg = "more"; why = "Blocked " + hrs(blkwPerWeek) + " a week" + (hasW ? " in working hours" : "") + " on average" + (t.hw ? " and hit the weekly limit " + t.hw + "×" : "") + "."; }
     else if (avgWk != null && avgWk < th.under && tracked >= 7) { sugg = "less"; why = "Uses " + Math.round(avgWk) + "% of its weekly limit on average, under the " + th.under + "% threshold."; }
     const ms = modelShare((w) => w.a === t.a);
     return { a, t, pt, tracked, avgWk, maxWk: wkDone.length ? Math.max.apply(null, wkDone.map((w) => w.peak)) : null, cur: cur ? cur.peak : null,
       sessions: ss.length, avgSess: avg(ss.map((w) => w.peak)), toLimit: avg(toLimit), periodCost, ms,
       costPerWeekUsed: periodCost != null && t.w > 0 ? periodCost / (t.w / 100) : null, sugg, why };
   }).sort((x, y) => y.t.w - x.t.w);
+  /* per provider (D1): Capacity, Points and costs never mix Claude and Codex */
+  const prevPr = new Map(((P && P.names) || []).map((n) => [n.a, n.pr]));
+  const provId = (id) => provOf(accs.get(id) || { provider: prevPr.get(id) });
+  const byProv = PROVS.map(([p, label]) => {
+    const pr = rows.filter((r) => provOf(r.a) === p);
+    if (!pr.length) return null;
+    const cr = pr.filter((r) => r.periodCost != null);
+    return { p, label, W: sum(pr, (r) => r.t.w), capacity: sum(pr, (r) => r.tracked / 7 * 100), wks: Math.max(1 / 7, Math.max(...pr.map((r) => r.tracked)) / 7),
+      sub: cr.length ? sum(cr, (r) => r.periodCost) : null, costCap: sum(cr, (r) => r.tracked / 7 * 100), costUsed: sum(cr, (r) => r.t.w),
+      PW: ptot ? sum(ptot.filter((t) => provId(t.a) === p), (t) => t.w) : null };
+  }).filter(Boolean);
 
   const W = sum(totals, (t) => t.w), X = sum(totals, (t) => t.x), U = sum(totals, (t) => t.u);
   const BLK = sum(totals, (t) => t.blk), ACT = sum(totals, (t) => t.act), HS = sum(totals, (t) => t.hs), HW = sum(totals, (t) => t.hw);
+  const BLKW = hasW ? sum(totals, (t) => t.blkw || 0) : BLK;
   const capacity = sum(rows, (r) => r.tracked / 7 * 100);
   const costRows = rows.filter((r) => r.periodCost != null);
   const sub = costRows.length ? sum(costRows, (r) => r.periodCost) : null;
   const cost = sub == null && !(U > 0) ? null : (sub || 0) + (U || 0);
-  const costCap = sum(costRows, (r) => r.tracked / 7 * 100), costUsed = sum(costRows, (r) => r.t.w);
-  const unused = costCap > 0 ? sub * Math.max(0, 1 - costUsed / costCap) : null;
-  const P_ = ptot ? { W: sum(ptot, (t) => t.w), BLK: sum(ptot, (t) => t.blk), ACT: sum(ptot, (t) => t.act), HW: sum(ptot, (t) => t.hw), HITS: sum(ptot, (t) => t.hs + t.hw) } : null;
+  const costCap = sum(costRows, (r) => r.tracked / 7 * 100);
+  const unused = costCap > 0 ? sum(byProv.filter((b) => b.costCap > 0), (b) => b.sub * Math.max(0, 1 - b.costUsed / b.costCap)) : null;
+  const P_ = ptot ? { W: sum(ptot, (t) => t.w), BLK: sum(ptot, (t) => t.blk), BLKW: hasW ? sum(ptot, (t) => t.blkw || 0) : sum(ptot, (t) => t.blk), ACT: sum(ptot, (t) => t.act), HW: sum(ptot, (t) => t.hw), HITS: sum(ptot, (t) => t.hs + t.hw) } : null;
 
   /* daily series over the whole range (local days) */
   const dayKeys = [];
   for (let t = new Date(since); t.getTime() <= now; t.setDate(t.getDate() + 1)) dayKeys.push(localKey(t));
-  const byDay = new Map(dayKeys.map((k) => [k, { w: 0, blk: 0, act: 0, per: [] }]));
-  daily.forEach((x) => { const b = byDay.get(x.d); if (!b) return; b.w += x.w; b.blk += x.blk; b.act += x.act; if (x.w > 0) b.per.push([x.a, x.w]); });
+  const byDay = new Map(dayKeys.map((k) => [k, { w: 0, blk: 0, blkw: 0, act: 0, per: [] }]));
+  daily.forEach((x) => { const b = byDay.get(x.d); if (!b) return; b.w += x.w; b.blk += x.blk; b.blkw += hasW ? (x.blkw || 0) : x.blk; b.act += x.act; if (x.w > 0) b.per.push([x.a, x.w]); });
 
   /* heat 7x24 */
   const grid = Array.from({ length: 7 }, () => new Array(24).fill(0));
@@ -1329,21 +1530,32 @@ function computeIns(d) {
   });
   const rebalance = Array.from(pairs.values()).sort((x, y) => y.min - x.min)[0] || null;
 
-  return { R, accs, rows, W, X, U, BLK, ACT, HS, HW, capacity, cost, sub, unused, P_, dayKeys, byDay, grid, surfaces, other, models, events, wins, now, days, daily, has5h, th, rebalance };
+  return { R, accs, rows, W, X, U, BLK, BLKW, hasW, wh: hasW ? R.wh : null, ACT, HS, HW, capacity, byProv, cost, sub, unused, P_, dayKeys, byDay, grid, surfaces, other, models, events, wins, now, days, daily, has5h, th, rebalance };
 }
 
 /* fixed order, never cycled: slot 5 holds everything past the fourth surface */
 function surfColor(i) { return "var(--viz-" + (Math.min(i, 4) + 1) + ")"; }
 
-function recsHtml(c) {
+function recsHtml(c, C) {
   const out = [];
-  if (c.capacity > 0 && c.W > 0) {
+  if (c.byProv.length > 1 && c.W > 0) {
+    out.push("Of the weekly capacity you have, you used " + c.byProv.map((b) => "<b>" + Math.round(b.W / b.capacity * 100) + "%</b> on " + b.label + " accounts (about " + r1(b.W / 100 / b.wks) + " accounts' worth a week out of " + r1(b.capacity / 100 / b.wks) + ")").join(" and ") + ". Claude and Codex limits are not comparable, so they are not added together.");
+  } else if (c.capacity > 0 && c.W > 0) {
     const wks = Math.max(1 / 7, Math.max(...c.rows.map((r) => r.tracked)) / 7);
     out.push("You used <b>" + Math.round(c.W / c.capacity * 100) + "%</b> of the weekly capacity you have: about " + r1(c.W / 100 / wks) + " accounts' worth a week out of " + r1(c.capacity / 100 / wks) + ".");
   }
   const more = c.rows.filter((r) => r.sugg === "more"), less = c.rows.filter((r) => r.sugg === "less" && !r.a.removed);
-  more.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> needs more room. " + esc(r.why) + " Consider a bigger plan, a second seat, or moving some work to an account with room."));
+  more.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> needs more room. " + esc(r.why) + " Consider a bigger plan, a second seat, or moving some work to an account with room." + convMoreHtml(convTopProjects(C, r.a.id))));
   less.slice(0, 3).forEach((r) => out.push("<b>" + esc(r.a.name) + "</b> is underused. " + esc(r.why) + (r.a.cost != null ? " It costs " + esc(money(r.a.cost)) + "/month; a smaller plan or sharing it could save most of that." : " Consider a smaller plan or giving it to someone who hits limits.")));
+  const soon = c.rows.filter((r) => !r.a.removed).map((r) => ({ r, f: forecastFor(state.accounts.find((x) => x.id === r.a.id)) }))
+    .filter((x) => x.f.state === "eta").sort((x, y) => x.f.eta - y.f.eta);
+  if (soon.length === 1) out.push("At the current pace, <b>" + esc(soon[0].r.a.name) + "</b> will hit its weekly limit " + esc(fmtClock(new Date(soon[0].f.eta), true)) + ", before it resets. Move work to an account with room before then.");
+  else if (soon.length > 1) {
+    const named = soon.slice(0, 5).map((x) => "<b>" + esc(x.r.a.name) + "</b> (" + esc(fmtClock(new Date(x.f.eta), true)) + ")");
+    const list = soon.length > 5 ? named.join(", ") + " and " + (soon.length - 5) + " more" : named.slice(0, -1).join(", ") + " and " + named[named.length - 1];
+    out.push("At the current pace, " + list + " will hit their weekly limits before they reset. Move work to accounts with room before then.");
+  }
+  convFindingsHtml(convFindings(C, (a) => !!a && inFilter(c.accs.get(a) || { id: a, team: "" })), C, c.accs).forEach((x) => out.push(x));
   const rb = c.rebalance;
   if (rb) out.push("Rebalance: in the week of " + esc(fmtDay(rb.weekStart)) + ", <b>" + esc(rb.from.name) + "</b> was blocked for " + esc(dur(rb.min)) + " while <b>" + esc(rb.to.name) + "</b> used only " + esc(fmtPct(rb.peak)) + " of its weekly limit. Moving work there would have kept both going.");
   if (c.unused != null && c.unused > 1) out.push("About <b>" + esc(money(c.unused)) + "</b> of subscription spend in this period went to capacity nobody used.");
@@ -1367,8 +1579,11 @@ const insTile = (v, k, dl) => '<div class="tile"><div class="v">' + esc(v) + '</
 /* the five headline figures */
 function tilesHtml(c) {
   const P = c.P_;
-  let h = insTile(c.capacity > 0 ? Math.round(c.W / c.capacity * 100) + "%" : "n/a", "Of weekly capacity used", P ? trend(c.W, P.W) : "") +
-    insTile(hrs(c.BLK), "Hours blocked by a limit (all accounts)", P ? trend(c.BLK, P.BLK) : "") +
+  const caps = c.byProv.length > 1 ? c.byProv.map((b) => insTile(Math.round(b.W / b.capacity * 100) + "%", "Of weekly capacity used (" + b.label + ")", P ? trend(b.W, b.PW) : "")).join("")
+    : insTile(c.capacity > 0 ? Math.round(c.W / c.capacity * 100) + "%" : "n/a", "Of weekly capacity used", P ? trend(c.W, c.byProv.length ? c.byProv[0].PW : P.W) : "");
+  let h = caps +
+    (c.hasW ? insTile(hrs(c.BLKW), "Hours blocked in working hours (all accounts)", "All hours: " + hrs(c.BLK) + (P ? " · " + trend(c.BLKW, P.BLKW) : ""))
+      : insTile(hrs(c.BLK), "Hours blocked by a limit (all accounts)", P ? trend(c.BLK, P.BLK) : "")) +
     (c.has5h ? insTile(String(c.HS + c.HW), "Limits hit (" + c.HS + " 5-hour, " + c.HW + " weekly)", P ? trend(c.HS + c.HW, P.HITS) : "")
       : insTile(String(c.HW), "Weekly limits hit", P ? trend(c.HW, P.HW) : ""));
   c.models.forEach((m) => { if (m.share) h += insTile(Math.round(m.share.pct) + "%", m.name + " share of weekly usage (Claude)", "Other models: " + Math.round(100 - m.share.pct) + "%"); });
@@ -1378,10 +1593,12 @@ function tilesHtml(c) {
 
 /* the rest of the figures, in the details */
 function moreTilesHtml(c) {
-  let h = insTile(String(r1(c.W / 100)), "Weekly limits' worth used in total", "") +
+  let h = (c.byProv.length > 1 ? c.byProv.map((b) => insTile(String(r1(b.W / 100)), "Weekly limits' worth used (" + b.label + ")", "")).join("")
+    : insTile(String(r1(c.W / 100)), "Weekly limits' worth used in total", "")) +
     insTile(hrs(c.ACT), "Active hours (usage going up)", c.P_ ? trend(c.ACT, c.P_.ACT) : "");
   if (c.cost != null && isAdmin()) {
-    h += insTile(c.W > 0 && c.sub != null ? money(c.sub / (c.W / 100)) : "–", "Subscription cost per weekly limit's worth used", "") +
+    h += (c.byProv.length > 1 ? c.byProv.map((b) => insTile(b.W > 0 && b.sub != null ? money(b.sub / (b.W / 100)) : "–", "Subscription cost per weekly limit's worth used (" + b.label + ")", "")).join("")
+      : insTile(c.W > 0 && c.sub != null ? money(c.sub / (c.W / 100)) : "–", "Subscription cost per weekly limit's worth used", "")) +
       insTile(money(c.unused), "Spend on capacity nobody used", "");
     if (c.U > 0) h += insTile(money(c.U), "Usage credits spent", "");
   }
@@ -1398,7 +1615,7 @@ function detSec(id, title, sub, inner) {
 function dailyHtml(c) {
   const vals = c.dayKeys.map((k) => c.byDay.get(k));
   const max = Math.max(1, ...vals.map((v) => v.w));
-  const maxB = Math.max(1, ...vals.map((v) => v.blk));
+  const maxB = Math.max(1, ...vals.map((v) => v.blkw));
   const name = (id) => (c.accs.get(id) || {}).name || "Unknown";
   const day = (k) => fmtDay(k + "T00:00:00");
   const bars = (key, mx, tipFn) => vals.map((v, i) => {
@@ -1407,12 +1624,14 @@ function dailyHtml(c) {
   }).join("");
   const n = c.dayKeys.length;
   const axis = '<div class="chart-axis"><span>' + esc(day(c.dayKeys[0])) + "</span><span>" + esc(day(c.dayKeys[Math.floor(n / 2)])) + "</span><span>" + esc(day(c.dayKeys[n - 1])) + "</span></div>";
-  const usageTip = (v, k) => day(k) + ": " + r1(v.w) + " points (" + r1(v.w / 100) + " weekly limits' worth)" +
+  const two = c.byProv.length > 1;
+  const usageTip = (v, k) => day(k) + ": " + r1(v.w) + " points (" + (two ? c.byProv.map((b) => b.label + " " + r1(sum(v.per.filter((p) => provOf(c.accs.get(p[0])) === b.p), (p) => p[1]))).join(", ") : r1(v.w / 100) + " weekly limits' worth") + ")" +
     (v.per.length ? "\n" + v.per.slice().sort((x, y) => y[1] - x[1]).slice(0, 6).map((p) => name(p[0]) + ": " + r1(p[1])).join("\n") : "");
-  const blkTip = (v, k) => day(k) + ": " + hrs(v.blk) + " blocked, " + hrs(v.act) + " active";
-  return detSec("daily", "Usage and blocked hours per day", "Usage in points: 100 = one account's whole weekly limit. Hover a bar to see who used it.",
+  const blkTip = (v, k) => c.hasW ? day(k) + ": " + hrs(v.blkw) + " blocked in working hours, " + hrs(v.blk) + " in all hours, " + hrs(v.act) + " active"
+    : day(k) + ": " + hrs(v.blk) + " blocked, " + hrs(v.act) + " active";
+  return detSec("daily", "Usage and blocked hours per day", "Usage in points: 100 = one account's whole weekly limit. " + (two ? "Claude and Codex points are added together in these bars, although their limits differ. Hover a bar to see each provider's part and who used it." : "Hover a bar to see who used it.") + (c.hasW ? " Working hours: " + esc(whLabel(c.wh)) + "." : ""),
     '<div class="two"><div><div class="chart-max">Usage · ' + esc(r1(max)) + ' points</div><div class="chart" role="img" aria-label="Usage per day">' + bars("w", max, usageTip) + "</div>" + axis + "</div>" +
-    '<div><div class="chart-max">Hours blocked, all accounts · ' + esc(hrs(maxB)) + '</div><div class="chart bad" role="img" aria-label="Hours blocked per day">' + bars("blk", maxB, blkTip) + "</div>" + axis + "</div></div>");
+    '<div><div class="chart-max">' + (c.hasW ? "Hours blocked in working hours, all accounts" : "Hours blocked, all accounts") + " · " + esc(hrs(maxB)) + '</div><div class="chart bad" role="img" aria-label="' + (c.hasW ? "Hours blocked in working hours per day" : "Hours blocked per day") + '">' + bars("blkw", maxB, blkTip) + "</div>" + axis + "</div></div>");
 }
 
 function heatHtml(c) {
@@ -1428,7 +1647,13 @@ function heatHtml(c) {
       h += '<span class="c" style="background:' + bg + '" data-tip="' + esc(DOW[d] + " " + hr + ":00–" + (hr + 1) + ":00\n" + r1(v) + " points in total, about " + r1(v / weeks) + " a week") + '"></span>';
     });
   });
-  return detSec("heat", "When the team uses it", "Weekly-limit points by weekday and hour, in " + esc(INS.data.tz) + ". Darker means more.", h + "</div>");
+  return detSec("heat", "When the team uses it", "Weekly-limit points by weekday and hour, in " + esc(INS.data.tz) + ". Darker means more." + (c.byProv.length > 1 ? " Claude and Codex points are added together." : ""), h + "</div>");
+}
+
+/* share of usage (D13): of all Points in view, or of the account's own provider's Points when both providers are in view */
+function acctShare(c, r) {
+  const t = c.byProv.length > 1 ? (c.byProv.find((b) => b.p === provOf(r.a)) || {}).W : c.W;
+  return t > 0 ? r.t.w / t * 100 : 0;
 }
 
 /* Conversations: "Where can usage be cut?" */
@@ -1440,6 +1665,305 @@ function fmtTok(n) {
   return r1(n / 1e9) + "B";
 }
 function shortModel(m) { return String(m == null ? "" : m).replace(/^claude-/, "").replace(/-\d{8}$/, ""); }
+const CONV_FAM = [{ k: "opus", label: "Opus", col: "var(--viz-2)" }, { k: "sonnet", label: "Sonnet", col: "var(--viz-1)" }, { k: "haiku", label: "Haiku", col: "var(--viz-3)" }, { k: "fable", label: "Fable", col: "var(--viz-5)" }, { k: "other", label: "Other", col: "var(--viz-4)" }];
+function convFam(m) {
+  const s = String(m == null ? "" : m).toLowerCase();
+  const f = ["opus", "sonnet", "haiku", "fable"].find((k) => s.indexOf(k) >= 0);
+  return f || "other";
+}
+function convAgg(list, keyOf, labelOf, sortBy) {
+  const by = new Map();
+  list.forEach((r) => {
+    const k = keyOf(r);
+    let x = by.get(k);
+    if (!x) { x = { key: k, label: labelOf(r), n: 0, req: 0, in: 0, cw: 0, cr: 0, out: 0, tot: 0, ctx: 0, wt: 0, ep: null }; by.set(k, x); }
+    x.n += Number(r.n) || 0; x.req += Number(r.req) || 0; x.in += Number(r.in) || 0; x.cw += Number(r.cw) || 0;
+    x.cr += Number(r.cr) || 0; x.out += Number(r.out) || 0; x.tot += Number(r.tot) || 0;
+    x.ctx = Math.max(x.ctx, Number(r.ctx) || 0);
+    x.wt += Number(r.wt) || 0;
+    if (r.ep != null) x.ep = (x.ep || 0) + (Number(r.ep) || 0);
+  });
+  const sk = sortBy === "wt" ? "wt" : "tot";
+  return Array.from(by.values()).sort((a, b) => b[sk] - a[sk] || b.tot - a.tot || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+function convBtn(kind, value, label) {
+  const F = INS.conv;
+  const on = !!F && F.kind === kind && F.value === value;
+  return '<button type="button" class="acct-link" data-conv-k="' + esc(kind) + '" data-conv-v="' + esc(value) + '" aria-pressed="' + (on ? "true" : "false") + '"' +
+    (on ? ' style="text-decoration:underline"' : "") + ">" + esc(label) + "</button>";
+}
+function convNum(n) { return '<td class="r" data-tip="' + esc(Number(n || 0).toLocaleString()) + '">' + esc(fmtTok(n)) + "</td>"; }
+const CONV_EST = "An estimate: the provider does not publish how tokens count against the Limits.";
+const CONV_EP_TIP = "Estimated weekly Points: the Account's weekly Points measured while its Machines were reporting, times this item's share of the Account's Weighted tokens in the range. Points from Active time without reports are left out. " + CONV_EST;
+function convW(C) { return !!C && C.v >= 3; }
+function convPts(n) {
+  if (n == null) return "";
+  n = Number(n) || 0;
+  if (n === 0) return "0";
+  if (n > 0 && n < 0.05) return "<0.1";
+  return String(r1(n));
+}
+function convCov(C) {
+  const m = new Map();
+  ((C && C.cov) || []).forEach((x) => { if (x && x.a) m.set(x.a, x); });
+  return m;
+}
+function convWtsTip(C) {
+  return "Weighted tokens: each token kind and model weighed by the ratios of the public API prices; 1 = one fresh input token on Opus 5.5. " + CONV_EST +
+    ((C && C.wts) || []).map((w) => "\n" + w.l + ": input " + w.in + ", cache write " + w.cw + ", cache read " + w.cr + ", output " + w.out).join("");
+}
+function convEpCell(r, cov) {
+  if (!r.a) return '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>';
+  const c = cov.get(r.a);
+  let tip = "Estimate: " + Number(r.ep || 0).toFixed(2) + " weekly Points.";
+  if (c && Number(c.wt) > 0) {
+    tip += " " + Math.round(Number(r.wt) / Number(c.wt) * 100) + "% of the Account's Weighted tokens, times " + r1(Number(c.wc)) + " covered weekly Points";
+    if (Number(c.wc) < Number(c.w)) tip += " (of " + r1(Number(c.w)) + " measured; the rest had no reports)";
+    tip += ".";
+  }
+  tip += "\n" + CONV_EST;
+  return '<td class="r" data-tip="' + esc(tip) + '">' + esc(convPts(r.ep)) + "</td>";
+}
+function convSubCell(r, C) {
+  if (!convA(C)) return "";
+  const W = convW(C) && Number(r.wt) > 0, part = Number(W ? r.swt : r.stot) || 0, whole = Number(W ? r.wt : r.tot) || 0;
+  const tip = "Sub-agents: " + (Number(r.sreq) || 0).toLocaleString() + " requests, " + fmtTok(r.stot) + " tokens, " + fmtTok(r.swt) + " Weighted tokens (estimate).";
+  return '<td class="r" data-tip="' + esc(tip) + '">' + esc(convAgentPct(part, whole)) + "</td>";
+}
+function convRowHtml(r, accs, C, cov) {
+  let who;
+  if (r.a) {
+    const nm = (accs.get(r.a) || {}).name || r.an || "Unnamed";
+    who = '<button class="acct-link" type="button" data-ins-acct="' + esc(r.a) + '">' + esc(nm) + "</button>" + (r.p ? '<div class="gone">Personal</div>' : "");
+  } else {
+    who = "Not connected" + (r.e ? '<div class="gone">' + esc(r.e) + "</div>" : "");
+  }
+  const ms = r.ms || [];
+  return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
+    "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
+    '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
+    "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" + convSubCell(r, C) + (convW(C) ? convNum(r.wt) + convEpCell(r, cov) : "") +
+    convNum(r.req) + convNum(r.in) + convNum(r.cw) + convNum(r.cr) + convNum(r.out) + convNum(r.tot) + convNum(r.ctx) + "</tr>";
+}
+function convSortTh(key, label, sortable, tip) {
+  const cur = INS.convSort === "tot" ? "tot" : "wt";
+  const t = tip ? ' data-tip="' + esc(tip) + '"' : "";
+  if (!sortable) return '<th class="r"' + t + ">" + esc(label) + "</th>";
+  const on = cur === key;
+  return '<th class="r" aria-sort="' + (on ? "descending" : "none") + '"' + t + '><button type="button" class="acct-link" data-conv-sort="' + esc(key) + '"' + (on ? ' style="text-decoration:underline"' : "") + ">" + esc(label) + "</button></th>";
+}
+function convHead(C, sortable) {
+  const w = convW(C);
+  return '<thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
+    (convA(C) ? '<th class="r" data-tip="' + esc("Share of each Conversation's Weighted tokens done by sub-agents it started (Total when Weighted tokens are not available). Weighted tokens are an estimate: the provider does not publish how tokens count against the Limits.") + '">Sub-agents</th>' : "") +
+    (w ? convSortTh("wt", "Weighted tokens", sortable, convWtsTip(C)) + '<th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
+    '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th>' +
+    (w ? convSortTh("tot", "Total", sortable) : '<th class="r">Total</th>') + '<th class="r">Largest context</th></tr></thead>';
+}
+/* one breakdown table: a clickable name, a share bar and the figures */
+function convBreakTable(list, kind, withCtx, noun, C) {
+  if (!list.length) return "";
+  const W = convW(C), sk = W ? "wt" : "tot";
+  const all = sum(list, (x) => x[sk]), max = Math.max(...list.map((x) => x[sk]));
+  const body = list.slice(0, 15).map((x) => {
+    const pct = all > 0 ? Math.round(x[sk] / all * 100) : 0;
+    const nm = x.label || (kind === "pr" ? "No Project" : "Unknown");
+    const lab = kind === "mc" && x.label !== x.key ? '<span data-tip="' + esc(x.key) + '">' + convBtn(kind, x.key, nm) + "</span>" : convBtn(kind, x.key, nm);
+    const tip = "Input " + Number(x.in).toLocaleString() + "\nCache writes " + Number(x.cw).toLocaleString() + "\nCache reads " + Number(x.cr).toLocaleString() + "\nOutput " + Number(x.out).toLocaleString();
+    return "<tr><td>" + lab + "</td><td>" + hbar(x[sk], max, pct + "%") + "</td>" + convNum(x.n) + convNum(x.req) + convNum(x.out) +
+      '<td class="r" data-tip="' + esc(tip) + '">' + esc(fmtTok(x.tot)) + "</td>" +
+      (W ? convNum(x.wt) + (x.ep == null ? '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>' : '<td class="r" data-tip="' + esc(CONV_EP_TIP) + '">' + esc(convPts(x.ep)) + "</td>") : "") +
+      (withCtx ? convNum(x.ctx) : "") + "</tr>";
+  }).join("");
+  return '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>' + (kind === "pr" ? "Project" : "Machine") + '</th><th>Share</th><th class="r">Conversations</th><th class="r">Requests</th><th class="r">Output</th><th class="r">Total</th>' +
+    (W ? '<th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
+    (withCtx ? '<th class="r">Largest context</th>' : "") + "</tr></thead><tbody>" + body + "</tbody></table></div>" +
+    (list.length > 15 ? '<p class="note">Showing 15 of ' + esc(list.length.toLocaleString()) + " " + noun + ".</p>" : "");
+}
+function convMixHtml(models, accs, W) {
+  const total = sum(models, (x) => x.tot);
+  if (!(total > 0)) return "";
+  const byFam = convAgg(models, (x) => convFam(x.m), (x) => convFam(x.m));
+  const bar = (list, tot, withTip) => '<div class="mix">' + CONV_FAM.map((f) => {
+    const x = list.find((y) => y.key === f.k);
+    if (!x || !(x.tot > 0)) return "";
+    const pct = x.tot / tot * 100;
+    let tip = f.label + ": " + Math.round(pct) + "% of reported tokens (" + fmtTok(x.tot) + ")" + (W ? "\nWeighted tokens " + fmtTok(x.wt) + ". " + CONV_EST : "");
+    if (withTip) tip += "\n" + convAgg(models.filter((y) => convFam(y.m) === f.k), (y) => y.m, (y) => y.m).map((y) => shortModel(y.key) + ": " + fmtTok(y.tot) + ", output " + fmtTok(y.out)).join("\n");
+    return '<span style="width:' + pct + "%;background:" + f.col + '" data-tip="' + esc(tip) + '"></span>';
+  }).join("") + "</div>";
+  const F = INS.conv;
+  const legend = '<div class="legend">' + CONV_FAM.map((f) => {
+    const x = byFam.find((y) => y.key === f.k);
+    if (!x || !(x.tot > 0)) return "";
+    const on = !!F && F.kind === "fam" && F.value === f.k;
+    return '<button type="button" data-conv-k="fam" data-conv-v="' + esc(f.k) + '" aria-pressed="' + (on ? "true" : "false") + '" style="font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer' + (on ? ";text-decoration:underline" : "") + '"><i style="background:' + f.col + '"></i>' +
+      esc(f.label) + " " + Math.round(x.tot / total * 100) + "%</button>";
+  }).join("") + "</div>";
+  const per = convAgg(models, (x) => x.a || "", (x) => x.a || "").map((g) => {
+    const mine = models.filter((x) => (x.a || "") === g.key);
+    const fams = convAgg(mine, (x) => convFam(x.m), (x) => convFam(x.m));
+    const top = fams[0];
+    const fl = CONV_FAM.find((f) => f.k === top.key);
+    const nm = g.key ? '<button class="acct-link" type="button" data-ins-acct="' + esc(g.key) + '">' + esc((accs.get(g.key) || {}).name || "Unnamed") + "</button>" : "Not connected";
+    return "<tr><td>" + nm + '</td><td style="width:55%">' + bar(fams, g.tot, false) + '</td><td class="r">' + esc(fl ? fl.label : top.key) + " " + (g.tot > 0 ? Math.round(top.tot / g.tot * 100) : 0) + "%</td></tr>";
+  }).join("");
+  return bar(byFam, total, true) + legend + '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><tbody>' + per + "</tbody></table></div>";
+}
+/* main agent versus sub-agents (report v 4) */
+function convA(C) { return !!C && C.v >= 4; }
+function convAgentTotals(C, keep) {
+  if (!C || !Array.isArray(C.agents)) return null;
+  const blank = () => ({ n: 0, req: 0, in: 0, cw: 0, cr: 0, out: 0, tot: 0, wt: 0, ep: null });
+  const res = { main: blank(), sub: blank() };
+  C.agents.forEach((x) => {
+    if (!x || (x.ag !== "main" && x.ag !== "sub")) return;
+    if (typeof keep === "function" && !keep(x.a)) return;
+    const t = res[x.ag];
+    ["n", "req", "in", "cw", "cr", "out", "tot", "wt"].forEach((k) => { t[k] += Number(x[k]) || 0; });
+    if (x.ep != null) t.ep = (t.ep || 0) + (Number(x.ep) || 0);
+  });
+  return res;
+}
+function convAgentPct(part, whole) {
+  part = Number(part) || 0; whole = Number(whole) || 0;
+  if (!(part > 0) || !(whole > 0)) return "None";
+  const p = Math.min(100, Math.round(part / whole * 100));
+  return p < 1 ? "<1%" : p + "%";
+}
+function convAgentHtml(C, keep, accs) {
+  if (!convA(C)) return "";
+  const T = convAgentTotals(C, keep);
+  if (!T || !(T.main.tot > 0 || T.sub.tot > 0 || T.main.wt > 0 || T.sub.wt > 0)) return "";
+  const W = convW(C);
+  const m = W && T.main.wt + T.sub.wt > 0 ? "wt" : "tot";
+  const sub = "How reported usage splits between the main agent of each Conversation and the sub-agents it started, for the Accounts in view. " +
+    (m === "wt" ? "Shares use Weighted tokens. Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : "Shares use total tokens.");
+  const kinds = [{ k: "main", label: "Main agent", col: "var(--viz-1)" }, { k: "sub", label: "Sub-agents", col: "var(--viz-2)" }];
+  const all = T.main[m] + T.sub[m];
+  const tipOf = (label, x, pct) => label + ": " + pct + "% (" + fmtTok(x.wt) + " Weighted tokens, " + fmtTok(x.tot) + " tokens)";
+  const body = kinds.map((f) => {
+    const x = T[f.k];
+    const ep = x.ep == null ? '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>' : '<td class="r" data-tip="' + esc(CONV_EP_TIP) + '">' + esc(convPts(x.ep)) + "</td>";
+    return "<tr><td>" + esc(f.label) + "</td>" + convNum(x.n) + convNum(x.req) + convNum(x.out) + convNum(x.tot) + (W ? convNum(x.wt) + ep : "") + "</tr>";
+  }).join("");
+  const table = '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Agent</th><th class="r">Conversations</th><th class="r">Requests</th><th class="r">Output</th><th class="r">Total</th>' +
+    (W ? '<th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th class="r" data-tip="' + esc(CONV_EP_TIP) + '">Est. Points</th>' : "") +
+    "</tr></thead><tbody>" + body + "</tbody></table></div>";
+  if (!(T.sub[m] > 0)) return detSec("conv-ag", "Main agent and sub-agents", sub, table + '<p class="note">No sub-agent work was reported in this range.</p>');
+  const bar = (a, b, withTip) => '<div class="mix">' + kinds.map((f, i) => {
+    const v = i === 0 ? a : b, tot = a + b;
+    if (!(v > 0) || !(tot > 0)) return "";
+    const pct = v / tot * 100;
+    return '<span style="width:' + pct + "%;background:" + f.col + '"' + (withTip ? ' data-tip="' + esc(tipOf(f.label, T[f.k], Math.round(pct))) + '"' : "") + "></span>";
+  }).join("") + "</div>";
+  const legend = '<div class="legend">' + kinds.map((f) => '<span><i style="background:' + f.col + '"></i>' + esc(f.label) + " " + Math.round(all > 0 ? T[f.k][m] / all * 100 : 0) + "%</span>").join("") + "</div>";
+  const by = new Map();
+  (C.agents || []).forEach((x) => {
+    if (!x || (x.ag !== "main" && x.ag !== "sub") || !keep(x.a)) return;
+    const k = x.a || "";
+    let g = by.get(k);
+    if (!g) { g = { key: k, main: 0, sub: 0 }; by.set(k, g); }
+    g[x.ag] += Number(x[m]) || 0;
+  });
+  const groups = Array.from(by.values()).filter((g) => g.main + g.sub > 0).sort((x, y) => (y.main + y.sub) - (x.main + x.sub) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+  const per = groups.length > 1 ? '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><tbody>' + groups.map((g) => {
+    const nm = g.key ? '<button class="acct-link" type="button" data-ins-acct="' + esc(g.key) + '">' + esc((accs.get(g.key) || {}).name || "Unnamed") + "</button>" : "Not connected";
+    return "<tr><td>" + nm + '</td><td style="width:55%">' + bar(g.main, g.sub, false) + '</td><td class="r">Sub-agents ' + esc(convAgentPct(g.sub, g.main + g.sub)) + "</td></tr>";
+  }).join("") + "</tbody></table></div>" : "";
+  return detSec("conv-ag", "Main agent and sub-agents", sub, bar(T.main[m], T.sub[m], true) + legend + table + per);
+}
+/* Findings about Conversations for "What the data says" (ticket #9). Pure: report data in, plain data out.
+   Shares are whole percents of Weighted tokens, rounded before they are compared with their minimum. */
+const FIND = { MIN_CONVS: 5, PROJECT_PCT: 25, PROJECT_MIN: 2, PRICEY_PCT: 50, PRICEY_FAMS: ["fable", "opus"], SUB_PCT: 25, BIG_MIN: 3, COVERED_PCT: 50, FULL: 0.95, MORE_NAMES: 3, MORE_PCT: 10, BIG_CTX: 150000 };
+/* the page's own "Partial picture" rule */
+function convPartial(x) { return !!x && Number(x.w) > 0 && Number(x.wc) < FIND.FULL * Number(x.w); }
+/* keep(a) says whether an Account id is in view; rows with no Account never count */
+function convFindings(C, keep) {
+  const none = { state: "none", findings: [], left_out: [] };
+  if (!C || typeof C !== "object" || !C.any || !(C.v >= 3)) return none;
+  const cov = convCov(C), wtBy = new Map();
+  (C.models || []).forEach((x) => { if (x && x.a && keep(x.a)) wtBy.set(x.a, (wtBy.get(x.a) || 0) + (Number(x.wt) || 0)); });
+  const ok = new Set(), part = [];
+  let all = 0, total = 0;
+  wtBy.forEach((wt, a) => { all += wt; if (convPartial(cov.get(a))) { if (wt > 0) part.push([a, wt]); } else { ok.add(a); total += wt; } });
+  if (!(all > 0)) return none;
+  const left = part.sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map((x) => x[0]);
+  const inOk = (a) => !!a && ok.has(a);
+  const convs = (f) => sum((C.counts || []).filter((x) => x && x.a && f(x.a)), (x) => x.n);
+  if (convs((a) => wtBy.has(a)) < FIND.MIN_CONVS) return { state: "too_little", findings: [], left_out: [] };
+  if (Math.round(total / all * 100) < FIND.COVERED_PCT) return { state: "partial", findings: [], left_out: left };
+  const of = convs(inOk);
+  if (of < FIND.MIN_CONVS) return { state: "too_little", findings: [], left_out: [] };
+  const out = [];
+  const prs = convAgg((C.projects || []).filter((x) => x && inOk(x.a)), (x) => x.pr, (x) => x.pr, "wt").filter((x) => x.wt > 0);
+  if (prs.length >= FIND.PROJECT_MIN) {
+    const pct = Math.round(prs[0].wt / total * 100);
+    if (pct >= FIND.PROJECT_PCT) out.push({ kind: "project", pr: prs[0].key, pct, projects: prs.length });
+  }
+  const fams = convAgg((C.models || []).filter((x) => x && inOk(x.a)), (x) => convFam(x.m), (x) => convFam(x.m), "wt");
+  const parts = FIND.PRICEY_FAMS.map((k) => ({ fam: k, wt: (fams.find((y) => y.key === k) || { wt: 0 }).wt })).filter((p) => p.wt > 0);
+  if (parts.length) {
+    const pct = Math.round(sum(parts, (p) => p.wt) / total * 100);
+    if (pct >= FIND.PRICEY_PCT) out.push({ kind: "model", pct, parts: parts.map((p) => ({ fam: p.fam, pct: Math.round(p.wt / total * 100) })) });
+  }
+  if (C.v >= 4) {
+    const T = convAgentTotals(C, inOk), whole = T ? T.main.wt + T.sub.wt : 0;
+    if (whole > 0) { const pct = Math.round(T.sub.wt / whole * 100); if (pct >= FIND.SUB_PCT) out.push({ kind: "sub", pct }); }
+  }
+  const big = sum((C.bigc || []).filter((x) => x && inOk(x.a)), (x) => x.n);
+  if (big >= FIND.BIG_MIN) out.push({ kind: "big", n: big, of, mark: Number(C.big_ctx) || FIND.BIG_CTX });
+  return { state: "ok", findings: out, left_out: left };
+}
+/* an Account's largest Projects for its "needs more" line: [] unless it has reports and full coverage */
+function convTopProjects(C, id) {
+  if (!C || typeof C !== "object" || !C.any || !(C.v >= 3) || !id) return [];
+  const c = convCov(C).get(id);
+  if (!c || convPartial(c)) return [];
+  const total = sum((C.models || []).filter((x) => x && x.a === id), (x) => x.wt);
+  if (!(total > 0)) return [];
+  return convAgg((C.projects || []).filter((x) => x && x.a === id), (x) => x.pr, (x) => x.pr, "wt")
+    .map((x) => ({ pr: x.key, pct: Math.round(x.wt / total * 100) })).filter((x) => x.pr && x.pct >= FIND.MORE_PCT).slice(0, FIND.MORE_NAMES);
+}
+/* "a", "a and b", "a, b and c", "a, b, c and 2 more" */
+function convAnd(list, max) {
+  if (list.length > max) return list.slice(0, max).join(", ") + " and " + (list.length - max) + " more";
+  return list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : (list[0] || "");
+}
+/* rendering: one HTML string per line of "What the data says" */
+function convFindingsHtml(R, C, accs) {
+  if (R.state === "partial") return ["Findings about Conversations are left out: the Accounts with most of the reported usage have reports for only part of their usage. See Coverage of the reports."];
+  const hidden = !!C && C.hidden_names === true, out = [];
+  const go = (sec, txt) => '<button type="button" class="acct-link" data-find-go="' + sec + '">' + txt + "</button>";
+  R.findings.forEach((f) => {
+    if (f.kind === "project") out.push((hidden ? "<b>" + esc(f.pr) + "</b>" : "Project <b>" + esc(f.pr) + "</b>") + " used <b>" + f.pct + "%</b> of the reported usage, the most of " + f.projects + " Projects (an estimate from Weighted tokens). " + convBtn("pr", f.pr, "See its Conversations"));
+    if (f.kind === "model") out.push("<b>" + f.pct + "%</b> of the reported usage ran on the most expensive models (" + f.parts.map((p) => (CONV_FAM.find((x) => x.k === p.fam) || { label: p.fam }).label + " " + p.pct + "%").join(", ") + "), an estimate from Weighted tokens. Routine work such as searching, reading files and small edits often does as well on Sonnet or Haiku, which use far less of the Limits. " + convBtn("fam", f.parts.map((p) => p.fam).join("+"), "See those Conversations"));
+    if (f.kind === "sub") out.push("Sub-agents did <b>" + f.pct + "%</b> of the reported usage (an estimate from Weighted tokens). Each sub-agent builds its own context, so many sub-agents running side by side fill the Limits faster. " + go("conv-ag", "See the split"));
+    if (f.kind === "big") out.push("<b>" + f.n + "</b> of " + f.of + " Conversations reached a context of " + esc(fmtTok(f.mark)) + " tokens or more. Every request resends the whole context, so a long Conversation with a large context uses a lot on each turn. " + go("conv-big", "See them"));
+  });
+  if (out.length && R.left_out.length) {
+    const one = R.left_out.length === 1;
+    out.push("These findings leave out " + convAnd(R.left_out.map((a) => "<b>" + esc((accs.get(a) || {}).name || "Unnamed") + "</b>"), 3) + ": " + (one ? "its" : "their") + " Conversation reports cover only part of " + (one ? "its" : "their") + " usage. See Coverage of the reports.");
+  }
+  return out;
+}
+/* the text added after an Account's "needs more" advice; "" when there is nothing to name */
+function convMoreHtml(list) {
+  if (!list.length) return "";
+  return " Or cut where its usage goes: " + convAnd(list.map((x) => convBtn("pr", x.pr, x.pr) + " (" + x.pct + "%)"), FIND.MORE_NAMES) + (list.length === 1 ? " is its largest Project" : " are its largest Projects") + " in this range (share of its reported usage, an estimate).";
+}
+/* the plain-text twin of convMoreHtml, for the Suggestion hover */
+function convMoreText(list) { return list.length ? " Largest Projects in this range: " + list.map((x) => x.pr + " " + x.pct + "%").join(", ") + " (share of its reported usage, an estimate)." : ""; }
+/* the plain empty state: nothing reported ever (never) or nothing in the range in view */
+function convEmptyHtml(never) {
+  const text = never
+    ? "No Machine has sent Conversation reports yet, so there is nothing to show here."
+    : "No Conversation reports in this range" + (INS.filter !== "" ? " for this selection" : "") + ". This is not zero usage: only Machines with the Reporter set up send reports.";
+  const pointer = isAdmin()
+    ? '<p class="note"><button type="button" class="btn small" data-conv-setup>Set up a Machine</button></p>'
+    : '<p class="note">An admin sets up the Reporter on each Machine under Costs &amp; teams.</p>';
+  return '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><p class="empty-note" style="margin:0">' + text + "</p>" + pointer + "</div>";
+}
 function convHtml(d) {
   const C = d.conversations;
   const head = '<div class="ins-sec"><h3>Where can usage be cut?</h3>';
@@ -1449,37 +1973,104 @@ function convHtml(d) {
       ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to see which Conversations used the most."
       : "The database is missing the Conversation tables: run supabase/migrations/202612030001_schema.sql again (safe to re-run).") + "</p></div>";
   }
+  if (INS.conv && INS.conv.forData !== d) INS.conv = null;
+  const F = INS.conv;
   const accs = insAccounts(d);
   const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
-  const rows = (C.top || []).filter((r) => keep(r.a));
-  const total = sum((C.counts || []).filter((x) => keep(x.a)), (x) => x.n);
-  if (!C.any) return head + '<p class="empty-note" style="margin:0">No Machine has sent Conversation reports yet.</p></div>';
-  if (!rows.length) return head + '<p class="empty-note" style="margin:0">No Conversation reports in this range' + (INS.filter ? " for this selection" : "") + ".</p></div>";
-  const num = (n) => '<td class="r" data-tip="' + esc(Number(n || 0).toLocaleString()) + '">' + esc(fmtTok(n)) + "</td>";
-  const body = rows.slice(0, 20).map((r) => {
-    let who;
-    if (r.a) {
-      const nm = (accs.get(r.a) || {}).name || r.an || "Unnamed";
-      who = '<button class="acct-link" type="button" data-ins-acct="' + esc(r.a) + '">' + esc(nm) + "</button>" + (r.p ? '<div class="gone">Personal</div>' : "");
-    } else {
-      who = "Not connected" + (r.e ? '<div class="gone">' + esc(r.e) + "</div>" : "");
-    }
-    const ms = r.ms || [];
-    return '<tr><td><strong>' + esc(r.pr) + '</strong><div class="gone" data-tip="' + esc(r.c) + '">Conversation ' + esc(String(r.c || "").slice(0, 8)) + "</div></td>" +
-      "<td>" + who + "</td><td>" + esc(r.mc) + "</td>" +
-      '<td data-tip="' + esc(ms.join("\n")) + '">' + esc(ms.map(shortModel).join(", ")) + "</td>" +
-      "<td>" + esc(fmtWhen(r.start)) + '</td><td class="r">' + esc(dur(r.mins)) + "</td>" +
-      num(r.req) + num(r.in) + num(r.cw) + num(r.cr) + num(r.out) + num(r.tot) + num(r.ctx) + "</tr>";
-  }).join("");
-  return head + '<div class="sub">Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.</div>' +
-    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Account</th><th>Machine</th><th>Models</th><th>Started</th><th class="r">Length</th>' +
-    '<th class="r">Requests</th><th class="r">Input</th><th class="r">Cache writes</th><th class="r">Cache reads</th><th class="r">Output</th><th class="r">Total</th><th class="r">Largest context</th></tr></thead><tbody>' +
-    body + "</tbody></table></div>" + (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "") + "</div>";
+  if (!C.any) return convEmptyHtml(true);
+  const src = F ? (F.data && F.data.conversations) || {} : C;
+  const W = convW(C), Ws = convW(src);
+  const sk = Ws ? (INS.convSort === "tot" ? "tot" : "wt") : "tot";
+  let rows = (src.top || []).filter((r) => keep(r.a));
+  const srcCov = convCov(src);
+  if (Ws) rows = rows.slice().sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (String(x.start) < String(y.start) ? -1 : String(x.start) > String(y.start) ? 1 : 0) || (String(x.c) < String(y.c) ? -1 : String(x.c) > String(y.c) ? 1 : 0));
+  const total = sum((src.counts || []).filter((x) => keep(x.a)), (x) => x.n);
+  if (!F && total === 0) return convEmptyHtml(false);
+  let note = "";
+  if (src.hidden_names === true || C.hidden_names === true) note += '<p class="note">Project and Machine names are hidden on view-only links.</p>';
+  if (F) {
+    const lab = (F.kind === "pr" || F.kind === "mc") && (src.hidden_names === true || C.hidden_names === true) ? "<b>" + esc(F.label) + "</b>" : F.kind === "pr" ? "Project <b>" + esc(F.label) + "</b>" : F.kind === "mc" ? "Machine <b>" + esc(F.label) + "</b>" : "<b>" + esc(F.label) + "</b> models";
+    note += '<p class="note">Showing only ' + lab + ". " + (F.kind === "fam" ? "Figures count only those models' requests in each Conversation. " : "") + (F.state === "ok" ? "The Top Conversations CSV export follows this too. " : "") + '<button type="button" class="acct-link" data-conv-clear>Show all</button></p>';
+  }
+  if (W) {
+    const partial = (C.cov || []).filter((x) => x && keep(x.a) && Number(x.w) > 0 && Number(x.wc) < 0.95 * Number(x.w)).length;
+    if (partial > 0) note += '<p class="note">Partial picture for ' + partial + (partial === 1 ? " Account" : " Accounts") + ": some of their Active time had no Conversation reports, so those Points are left out of the estimates. See Coverage of the reports below.</p>";
+  }
+  let inner;
+  if (F && F.state === "loading") inner = '<div class="dlg-busy">Loading…</div>';
+  else if (F && F.state === "err") inner = '<div class="dlg-err">' + esc(F.err) + "</div>";
+  else if (!rows.length) inner = '<p class="empty-note" style="margin:0">No Conversation reports in this range' + (INS.filter || F ? " for this selection" : "") + ".</p>";
+  else inner = '<div class="tbl-wrap"><table class="tbl">' + convHead(src, true) + "<tbody>" + rows.slice(0, 20).map((r) => convRowHtml(r, accs, src, srcCov)).join("") + "</tbody></table></div>" +
+    (total > 20 ? '<p class="note">Showing 20 of ' + esc(total.toLocaleString()) + " Conversations.</p>" : "");
+  let out = '<div class="ins-sec" data-sec="conv-top"><h3>Where can usage be cut?</h3><div class="sub">' + (W
+    ? "Conversations reported by each Machine\'s Reporter, " + (sk === "tot" ? "ranked by total tokens (click Weighted tokens to rank by Weighted tokens)" : "ranked by Weighted tokens (click Total to rank by total tokens)") + ". Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits. Figures cover the part of each Conversation inside this range."
+    : "Conversations reported by each Machine\'s Reporter, ranked by total tokens (fresh input, cache writes, cache reads and output). Figures cover the part of each Conversation inside this range.") + "</div>" +
+    note + inner + "</div>";
+  if (C.v >= 3 && C.v < 4 && isAdmin()) out += '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see how usage splits between the main agent and sub-agents.</p></div>';
+  if (C.v >= 2 && C.v < 3 && isAdmin()) {
+    out += '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see Weighted tokens, estimated Points and coverage.</p></div>';
+  }
+  if (!(C.v >= 2)) {
+    return out + (isAdmin() ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run) to see usage by Project, Model mix, usage by Machine and large contexts.</p></div>' : "");
+  }
+  if (W) {
+    const covRows = (C.cov || []).filter((x) => x && keep(x.a)).sort((x, y) => (Number(y.w) || 0) - (Number(x.w) || 0));
+    const covBody = covRows.map((x) => {
+      const w = Number(x.w) || 0, wc = Number(x.wc) || 0, wtk = Number(x.wt) || 0;
+      const pct = w > 0 ? Math.round(wc / w * 100) : 0;
+      const nm = x.a ? (accs.get(x.a) || {}).name || "Unnamed" : "Unnamed";
+      const pic = w <= 0 ? "No weekly Points measured in this range." : wtk <= 0 ? "No reports: its usage is a gap, not low usage." : wc >= 0.95 * w ? "Covered" : "Partial: " + r1(w - wc) + " Points without reports";
+      return "<tr><td>" + (x.a ? '<button class="acct-link" type="button" data-ins-acct="' + esc(x.a) + '">' + esc(nm) + "</button>" : esc(nm)) + '</td><td class="r">' + esc(r1(w)) + "</td><td>" + hbar(wc, w, pct + "%") + '</td><td class="r">' + esc(hrs(Number(x.actc) || 0) + " of " + hrs(Number(x.act) || 0)) + "</td>" + convNum(wtk) + "<td" + (wtk > 0 && w > 0 && wc < 0.95 * w ? ' data-tip="' + esc("Partial picture: " + r1(w - wc) + " weekly Points had no reports and are not spread over its Conversations.") + '"' : "") + ">" + esc(pic) + "</td></tr>";
+    }).join("");
+    out += detSec("conv-cov", "Coverage of the reports", "How much of each Account's measured weekly Points in this range happened while one of its Machines was reporting (Conversation reports during its Active time). Points from Active time without reports are left out of the estimated Points, so a Machine that is not reporting shows here as a gap, not as low usage. Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits.",
+      covRows.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Account</th><th class="r">Weekly Points</th><th>Covered</th><th class="r">Active time covered</th><th class="r" data-tip="' + esc(convWtsTip(C)) + '">Weighted tokens</th><th>Picture</th></tr></thead><tbody>' + covBody + "</tbody></table></div>" : "");
+  }
+  const prs = convAgg((C.projects || []).filter((x) => keep(x.a)), (x) => x.pr, (x) => x.pr, W ? "wt" : "tot");
+  out += detSec("conv-pr", "Usage by Project", (W ? "Reported tokens and Weighted tokens per Project" : "Reported tokens per Project") + " (the folder a Conversation ran in) in this range. Click a Project to see only its Conversations above." + (W ? " Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : ""), convBreakTable(prs, "pr", true, "Projects", C));
+  out += detSec("conv-mix", "Model mix", "How reported tokens split across models, for the Accounts in view and per Account. This is not Model share (the Models block under More detail), which is the provider's own Fable figure from the Weekly limit. Click a model family to see only its Conversations above.",
+    convMixHtml((C.models || []).filter((x) => keep(x.a)), accs, W));
+  out += convAgentHtml(C, keep, accs);
+  const mcs = convAgg((C.machines || []).filter((x) => keep(x.a)), (x) => x.k, (x) => x.mc || x.k, W ? "wt" : "tot");
+  out += detSec("conv-mc", "Usage by Machine", (W ? "Reported tokens and Weighted tokens per Machine" : "Reported tokens per Machine") + " (the computer that sent the reports). Click a Machine to see only its Conversations above." + (W ? " Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : ""), convBreakTable(mcs, "mc", false, "Machines", C));
+  const bigCtx = Number(C.big_ctx) || 150000;
+  const bigCov = convCov(C);
+  const bigs = (C.big || []).filter((r) => keep(r.a)).sort((x, y) => (Number(y.ctx) || 0) - (Number(x.ctx) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0));
+  const bigN = sum((C.bigc || []).filter((x) => keep(x.a)), (x) => x.n);
+  const admin = isAdmin();
+  const mark = admin ? '<div class="th-row"><label for="convCtx">Mark at</label><input id="convCtx" class="field" type="number" min="1" max="10000" step="1" inputmode="numeric" data-conv-ctx value="' + esc(String(bigCtx / 1000)) + '" aria-label="Large context mark in thousands of tokens" autocomplete="off" data-1p-ignore data-lpignore="true"><span>thousand tokens, for everyone. Empty means 150.</span></div>' : "";
+  const bigInner = (bigs.length
+    ? '<div class="tbl-wrap"><table class="tbl">' + convHead(C, false) + "<tbody>" + bigs.slice(0, 20).map((r) => convRowHtml(r, accs, C, bigCov)).join("") + "</tbody></table></div>" +
+      (bigN > 20 ? '<p class="note">Showing 20 of ' + esc(bigN.toLocaleString()) + " Conversations.</p>" : "")
+    : '<p class="empty-note" style="margin:0">No Conversation reached this mark in this range' + (INS.filter ? " for this selection" : "") + ".</p>");
+  out += detSec("conv-big", "Conversations with a large context", "Every request resends the whole context, so a long Conversation with a large context uses a lot on each turn. Listed when its largest context reached " + esc(fmtTok(bigCtx)) + " tokens or more in this range." + (W ? " Weighted tokens and Est. Points are estimates: the provider does not publish how tokens count against the Limits." : "") + (admin ? "" : " The admin sets this mark."),
+    mark + bigInner);
+  return out;
+}
+
+async function convFilter(kind, value, label, models) {
+  if (INS.conv && INS.conv.kind === kind && INS.conv.value === value) { INS.conv = null; renderIns(); return; }
+  const F = { kind, value, label, models, forData: INS.data, insSeq: INS.seq, state: "loading", data: null, err: "" };
+  INS.conv = F;
+  renderIns();
+  const el = document.querySelector('[data-sec="conv-top"]');
+  if (el && el.scrollIntoView) el.scrollIntoView({ block: "start" });
+  try {
+    const r = await call("conversations", Object.assign({ days: INS.data.days, tz: INS.data.tz }, kind === "pr" ? { project: value } : kind === "mc" ? { machine: value } : { models }));
+    if (INS.conv !== F || INS.seq !== F.insSeq) return;
+    if (!(r.conversations && r.conversations.v >= 2)) { F.state = "err"; F.err = "The database report is older than this page: run supabase/migrations/202612030001_schema.sql again (safe to re-run)."; }
+    else { F.state = "ok"; F.data = r; }
+  } catch (e) {
+    if (INS.conv !== F || INS.seq !== F.insSeq) return;
+    if (e.status === 401) { lock("Wrong key"); return; }
+    F.state = "err";
+    F.err = /unknown action/i.test(e.message) ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to narrow the table."
+      : e.status === 403 ? "Narrowing the table needs a newer version of the dashboard's function." : e.message;
+  }
+  renderIns();
 }
 
 function accountsHtml(c) {
   const max = Math.max(1, ...c.rows.map((r) => r.t.w));
-  const total = Math.max(1e-9, c.W);
   const label = { more: "Needs more", less: "Underused", ok: "Right-sized" };
   const icon = { more: "▲ ", less: "▼ ", ok: "✓ " };
   const showCost = isAdmin() && c.rows.some((r) => r.a.cost != null);
@@ -1490,22 +2081,24 @@ function accountsHtml(c) {
     const tr = c.P_ ? trend(r.t.w, r.pt ? r.pt.w : 0).replace(/ vs previous \d+ days/, "") : "–";
     const ms = model ? (model.per.find((x) => x.r === r) || {}).share : null;
     return '<tr><td><button class="acct-link" type="button" data-ins-acct="' + esc(a.id) + '">' + esc(a.name || "Unnamed") + '</button><div class="gone">' + esc(sub) + "</div></td>" +
-      "<td>" + hbar(r.t.w, max, Math.round(r.t.w / total * 100) + "%") + "</td>" +
+      "<td>" + hbar(r.t.w, max, Math.round(acctShare(c, r)) + "%") + "</td>" +
       '<td class="r">' + (r.avgWk == null ? "–" : esc(fmtPct(r.avgWk))) + "</td>" +
       '<td class="r">' + (r.cur == null ? "–" : esc(fmtPct(r.cur))) + "</td>" +
+      "<td>" + fcCellHtml(r.a.id) + "</td>" +
       '<td class="r">' + esc(hrs(r.t.blk)) + "</td>" +
+      (c.hasW ? '<td class="r">' + esc(hrs(r.t.blkw || 0)) + "</td>" : "") +
       '<td class="r">' + (c.has5h ? r.t.hs + " / " + r.t.hw : r.t.hw) + "</td>" +
       (model ? '<td class="r">' + (ms ? esc(fmtPct(ms.pct)) : "–") + "</td>" : "") +
       (c.has5h ? '<td class="r">' + r.sessions + (r.avgSess != null ? ' <span class="gone">avg ' + esc(fmtPct(r.avgSess)) + "</span>" : "") + '</td><td class="r">' + (r.toLimit == null ? "–" : esc(dur(r.toLimit))) + "</td>" : "") +
       (showCost ? '<td class="r">' + esc(a.cost == null ? "–" : money(a.cost)) + "</td>" : "") +
       '<td class="r">' + esc(tr) + "</td>" +
-      '<td><span class="sugg ' + r.sugg + '" title="' + esc(r.why) + '">' + icon[r.sugg] + label[r.sugg] + "</span></td></tr>";
+      '<td><span class="sugg ' + r.sugg + '" title="' + esc(r.why + (r.sugg === "more" ? convMoreText(convTopProjects(INS.data && INS.data.conversations, r.a.id)) : "")) + '">' + icon[r.sugg] + label[r.sugg] + "</span></td></tr>";
   }).join("");
-  const cols = 8 + (model ? 1 : 0) + (c.has5h ? 2 : 0) + (showCost ? 1 : 0);
+  const cols = 9 + (c.hasW ? 1 : 0) + (model ? 1 : 0) + (c.has5h ? 2 : 0) + (showCost ? 1 : 0);
   const th = c.th;
   return '<div class="ins-sec"><h3>By account</h3><div class="sub">Click an account to see only its numbers. ' + (c.has5h ? "Limits hit = 5-hour / weekly. " : "") +
-    "Underused = under " + th.under + "% of the weekly limit on average; needs more = blocked " + th.moreH + "h or more a week, or a weekly limit hit. Hover a suggestion for the reason.</div><div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr>" +
-    '<th>Account</th><th>Share of usage</th><th class="r">Avg week</th><th class="r">This week</th><th class="r">Blocked</th><th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
+    "Underused = under " + th.under + "% of the weekly limit on average; needs more = blocked " + th.moreH + "h or more a week" + (c.hasW ? " in working hours (" + esc(whLabel(c.wh)) + ")" : "") + ", or a weekly limit hit. Hover a suggestion for the reason. Reaches weekly limit: when the weekly limit is expected to hit 100% at the pace of the last 7 days; hover it for the numbers.</div><div class=\"tbl-wrap\"><table class=\"tbl\"><thead><tr>" +
+    '<th>Account</th><th>Share of usage' + (c.byProv.length > 1 ? " (within its provider)" : "") + '</th><th class="r">Avg week</th><th class="r">This week</th><th>Reaches weekly limit</th><th class="r">Blocked</th>' + (c.hasW ? '<th class="r" title="Working hours: ' + esc(whLabel(c.wh)) + '">Blocked in working hours</th>' : "") + '<th class="r">' + (c.has5h ? "Limits hit" : "Weekly hits") + "</th>" +
     (model ? '<th class="r">' + esc(model.name) + " share</th>" : "") +
     (c.has5h ? '<th class="r">5-hour sessions</th><th class="r">To 5-hour limit</th>' : "") +
     (showCost ? '<th class="r">Cost/mo</th>' : "") + '<th class="r">Trend</th><th>Suggestion</th></tr></thead><tbody>' +
@@ -1564,12 +2157,13 @@ function otherLimitsHtml(c) {
 function weeksHtml(c) {
   const done = c.wins.filter((w) => w.kind === "weekly" && w.end <= c.now);
   if (!done.length) return "";
+  const two = new Set(done.map((w) => provOf(c.accs.get(w.a)))).size > 1;
   const by = new Map();
-  done.forEach((w) => { const k = weekStart(w.end).getTime(); if (!by.has(k)) by.set(k, []); by.get(k).push(w); });
-  const weeks = Array.from(by.entries()).sort((a, b) => b[0] - a[0]);
-  return detSec("weeks", "By week", "Weekly limits that reset that week, and how full they got.",
+  done.forEach((w) => { const k = weekStart(w.end).getTime(), p = two ? provOf(c.accs.get(w.a)) : "", key = k + "|" + p; if (!by.has(key)) by.set(key, { k, p, ws: [] }); by.get(key).ws.push(w); });
+  const weeks = Array.from(by.values()).sort((x, y) => y.k - x.k || (x.p === "codex") - (y.p === "codex"));
+  return detSec("weeks", "By week", two ? "Weekly limits that reset that week, and how full they got, per provider." : "Weekly limits that reset that week, and how full they got.",
     '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Week of</th><th class="r">Accounts</th><th>Average used</th><th class="r">Weekly limits\' worth used</th><th class="r">Hit the limit</th></tr></thead><tbody>' +
-    weeks.map(([k, ws]) => { const a = avg(ws.map((w) => w.peak)); return "<tr><td>" + esc(fmtDay(k)) + '</td><td class="r">' + ws.length + "</td><td>" + hbar(a, 100, fmtPct(a)) +
+    weeks.map(({ k, p, ws }) => { const a = avg(ws.map((w) => w.peak)); return "<tr><td>" + esc(fmtDay(k)) + (p ? '<div class="gone">' + (p === "codex" ? "Codex" : "Claude") + "</div>" : "") + '</td><td class="r">' + ws.length + "</td><td>" + hbar(a, 100, fmtPct(a)) +
       '</td><td class="r">' + esc(r1(sum(ws, (w) => w.peak) / 100)) + " of " + ws.length + '</td><td class="r">' + ws.filter((w) => w.peak >= 100).length + "</td></tr>"; }).join("") + "</tbody></table></div>");
 }
 
@@ -1594,14 +2188,15 @@ function renderIns() {
   if (!d.report.snapshots) {
     $("insBody").innerHTML = '<div class="ins-sec"><p class="empty-note">No history in this range yet. ' + (d.report.first_at ? "Tracking started " + esc(fmtWhen(d.report.first_at)) + "." :
       "Tracking starts once the database script has run and the function is deployed; a check runs every 5 minutes.") + "</p></div>" +
-      (d.conversations && d.conversations.top && d.conversations.top.length ? convHtml(d) : "");
+      (d.conversations ? convHtml(d) : "");
     return;
   }
   const c = computeIns(d);
   const stale = isAdmin() && (!(d.report.v >= 3) || !(d.version >= 4))
     ? '<div class="ins-sec"><p class="note" style="margin:0">' + (!(d.version >= 4) ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage" : "The database report is older than this page: run supabase/migrations/202612030001_schema.sql again") +
       " to get correct product figures, the Fable share and limits hit this week.</p></div>" : "";
-  $("insBody").innerHTML = stale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c) + "</div>" + tilesHtml(c) + accountsHtml(c) + convHtml(d) +
+  const whStale = isAdmin() && !c.hasW ? '<div class="ins-sec"><p class="note" style="margin:0">The database report is older than this page: run supabase/migrations/202612030001_schema.sql again to count blocked hours inside working hours. Until then, blocked hours and Needs more use all hours.</p></div>' : "";
+  $("insBody").innerHTML = stale + whStale + '<div class="ins-sec"><h3>What the data says</h3>' + recsHtml(c, d.conversations) + "</div>" + tilesHtml(c) + accountsHtml(c) + convHtml(d) +
     '<h3 class="det-head">More detail</h3>' +
     detSec("figures", "More figures", "", moreTilesHtml(c)) + dailyHtml(c) + heatHtml(c) + modelsHtml(c) + productsHtml(c) + otherLimitsHtml(c) + weeksHtml(c) + eventsHtml(c) +
     '<p class="note">Checked every 5 minutes. Usage counts when a limit\'s % goes up between checks, so weekly figures are exact' + (c.has5h ? " and 5-hour ones close" : "") + ". Times are in " + esc(d.tz) + ".</p>";
@@ -1644,6 +2239,61 @@ $("insBody").addEventListener("click", (ev) => {
   renderIns(); window.scrollTo(0, 0);
 });
 
+$("insBody").addEventListener("click", (ev) => {
+  if (!INS.data) return;
+  if (ev.target.closest("[data-conv-clear]")) { INS.conv = null; renderIns(); return; }
+  const b = ev.target.closest("[data-conv-k]");
+  if (!b) return;
+  const kind = b.dataset.convK, value = b.dataset.convV;
+  let label = value, models = null;
+  if (kind === "mc") label = b.textContent;
+  if (kind === "fam") {
+    const fams = String(value).split("+");
+    label = fams.map((k) => { const f = CONV_FAM.find((x) => x.k === k); return f ? f.label : k; }).join(" and ");
+    const C = INS.data.conversations || {};
+    models = convAgg((C.models || []).filter((x) => fams.indexOf(convFam(x.m)) >= 0), (x) => x.m, (x) => x.m).slice(0, 50).map((x) => x.key);
+  }
+  convFilter(kind, value, label, models);
+});
+$("insBody").addEventListener("change", async (ev) => {
+  const inp = ev.target.closest("[data-conv-ctx]");
+  if (!inp || !isAdmin()) return;
+  const before = state.prefs.conv_large_ctx;
+  if (String(inp.value).trim() === "") delete state.prefs.conv_large_ctx;
+  else {
+    const v = Math.round(Number(inp.value));
+    if (!(v >= 1 && v <= 10000)) { toast("Enter a number from 1 to 10000 (thousands of tokens)."); return; }
+    state.prefs.conv_large_ctx = v * 1000;
+  }
+  try { await call("set_prefs", { prefs: Object.assign({}, state.prefs) }); }
+  catch (e) {
+    /* not saved: keep the old mark so a later save of other settings does not send this one */
+    if (before === undefined) delete state.prefs.conv_large_ctx; else state.prefs.conv_large_ctx = before;
+    handleErr(e);
+  }
+  loadIns();
+});
+$("insBody").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-conv-sort]");
+  if (!b || !INS.data) return;
+  INS.convSort = b.dataset.convSort === "tot" ? "tot" : "wt";
+  renderIns();
+  const again = document.querySelector('[data-conv-sort="' + INS.convSort + '"]');
+  if (again && again.focus) again.focus();
+});
+/* a finding's link to a section that has no filter: scroll to it and outline it briefly */
+$("insBody").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-find-go]");
+  if (!b) return;
+  const el = document.querySelector('.ins-sec[data-sec="' + (b.dataset.findGo === "conv-ag" ? "conv-ag" : "conv-big") + '"]');
+  if (!el) return;
+  if (el.scrollIntoView) el.scrollIntoView({ block: "start" });
+  el.setAttribute("tabindex", "-1");
+  el.focus({ preventScroll: true });
+  el.classList.add("find-hl");
+  setTimeout(() => el.classList.remove("find-hl"), 2000);
+});
+
 /* tooltip for anything with data-tip */
 document.addEventListener("pointermove", (ev) => {
   const el = ev.target.closest && ev.target.closest("[data-tip]");
@@ -1658,10 +2308,58 @@ document.addEventListener("pointermove", (ev) => {
   tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
 });
 
+/* CSV: one cell. Text that a spreadsheet would read as a formula gets a leading apostrophe; numbers stay as they are. */
+function csvCell(v) {
+  let t = v == null ? "" : String(v);
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+}
+/* the three Conversation CSVs. kind: "conv" | "conv_projects" | "conv_models". keep(a) as in convHtml (a may be null).
+   who: { admin, owner }. acct(a) gives { account, team }. Returns null when there is no report, else { name, cols, rows }. */
+function convCsv(kind, C, keep, who, acct) {
+  if (!C || typeof C !== "object") return null;
+  const n = (v) => v == null || v === "" ? "" : Number(v);
+  const cmp = (x, y) => x < y ? -1 : x > y ? 1 : 0;
+  const W = convW(C), sk = W ? "wt" : "tot";
+  const base = (x) => ({ requests: n(x.req), input_tokens: n(x.in), cache_write_tokens: n(x.cw), cache_read_tokens: n(x.cr), output_tokens: n(x.out), total_tokens: n(x.tot), weighted_tokens_estimate: n(x.wt), estimated_points: n(x.ep) });
+  const TOK = ["requests", "input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens", "total_tokens"];
+  if (kind === "conv") {
+    const seen = new Set(), list = [], mark = Number(C.big_ctx) || FIND.BIG_CTX, mail = new Map();
+    (C.top || []).concat(C.big || []).forEach((r) => {
+      if (!r || !keep(r.a || null)) return;
+      const k = r.c + "|" + (r.a || "");
+      if (!seen.has(k)) { seen.add(k); list.push(r); }
+      /* an Account's rows share the email that matched it; large-context rows carry it only for the owner key */
+      if (r.e && r.a && !mail.has(r.a)) mail.set(r.a, r.e);
+    });
+    list.sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0) || cmp(String(x.start), String(y.start)) || cmp(String(x.c), String(y.c)));
+    const cols = ["conversation_id", "project", "machine", "account", "team"].concat(who.admin ? ["email"] : [], who.owner ? ["personal"] : [],
+      ["models", "started", "ended", "minutes"], TOK, ["largest_context", "large_context", "sub_agent_requests", "sub_agent_tokens", "sub_agent_weighted_tokens_estimate", "weighted_tokens_estimate", "estimated_points", "tool_calls", "tool_errors"]);
+    return { name: "conversations-top", cols, rows: list.map((r) => Object.assign(base(r), acct(r.a || null), {
+      conversation_id: r.c, project: r.pr, machine: r.mc, email: r.e || (r.a && mail.get(r.a)) || "", personal: !!r.p, models: (r.ms || []).join("; "), started: r.start, ended: r.end, minutes: n(r.mins),
+      largest_context: n(r.ctx), large_context: (Number(r.ctx) || 0) >= mark, sub_agent_requests: n(r.sreq), sub_agent_tokens: n(r.stot), sub_agent_weighted_tokens_estimate: n(r.swt),
+      tool_calls: n(r.tools), tool_errors: n(r.terr) })) };
+  }
+  if (kind === "conv_projects") {
+    const list = (C.projects || []).filter((x) => x && keep(x.a || null)).slice()
+      .sort((x, y) => (Number(y[sk]) || 0) - (Number(x[sk]) || 0) || (Number(y.tot) || 0) - (Number(x.tot) || 0) || cmp(String(x.pr), String(y.pr)) || cmp(String(x.a || ""), String(y.a || "")));
+    return { name: "conversations-by-project", cols: ["project", "account", "team", "conversations"].concat(TOK, ["largest_context", "weighted_tokens_estimate", "estimated_points"]),
+      rows: list.map((x) => Object.assign(base(x), acct(x.a || null), { project: x.pr, conversations: n(x.n), largest_context: n(x.ctx) })) };
+  }
+  if (kind === "conv_models") {
+    const list = (C.models || []).filter((x) => x && keep(x.a || null));
+    const at = new Map();
+    list.forEach((x) => at.set(x.a || "", (at.get(x.a || "") || 0) + (Number(x.tot) || 0)));
+    const rows = list.map((x) => Object.assign(base(x), acct(x.a || null), { model: x.m, family: (CONV_FAM.find((f) => f.k === convFam(x.m)) || {}).label || "Other", conversations: n(x.n),
+      share_of_account_tokens_pct: at.get(x.a || "") > 0 ? r1((Number(x.tot) || 0) / at.get(x.a || "") * 100) : "" }));
+    rows.sort((x, y) => cmp(x.account, y.account) || cmp(x.team, y.team) || (Number(y.total_tokens) || 0) - (Number(x.total_tokens) || 0) || cmp(String(x.model), String(y.model)));
+    return { name: "conversations-model-mix", cols: ["account", "team", "model", "family", "conversations"].concat(TOK, ["share_of_account_tokens_pct", "weighted_tokens_estimate", "estimated_points"]), rows };
+  }
+  return null;
+}
 /* CSV exports */
 function csvDownload(name, cols, rows) {
-  const cell = (v) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
-  const text = [cols.join(",")].concat(rows.map((r) => cols.map((c) => cell(r[c])).join(","))).join("\n");
+  const text = [cols.join(",")].concat(rows.map((r) => cols.map((c) => csvCell(r[c])).join(","))).join("\n");
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
   const a = document.createElement("a");
   a.href = url; a.download = name + "-" + new Date().toISOString().slice(0, 10) + ".csv";
@@ -1672,16 +2370,30 @@ $("insExport").onchange = () => {
   const kind = $("insExport").value;
   $("insExport").value = "";
   if (!kind || !INS.data) return;
+  if (kind === "conv" || kind === "conv_projects" || kind === "conv_models") {
+    const accs = insAccounts(INS.data);
+    const keep = (a) => a ? inFilter(accs.get(a) || { id: a, team: "" }) : INS.filter === "";
+    const F = INS.conv;
+    const narrowed = kind === "conv" && !!F && F.forData === INS.data;
+    if (narrowed && F.state !== "ok") { toast(F.state === "loading" ? "The table is still narrowing. Export again once it has loaded." : "The table could not be narrowed, so this export would not match it. Press Show all, then export again."); return; }
+    const src = narrowed && F.data && F.data.conversations ? F.data.conversations : INS.data.conversations;
+    const acct = (a) => a ? { account: (accs.get(a) || {}).name || "Unnamed", team: (accs.get(a) || {}).team || "" } : { account: "Not connected", team: "" };
+    const out = convCsv(kind, src, keep, { admin: isAdmin(), owner: isOwner() }, acct);
+    if (!out) { toast("This report has no Conversation part yet, so there is nothing to export."); return; }
+    if (!out.rows.length) { toast("No Conversation reports in this range" + (INS.filter || narrowed ? " for this selection" : "") + "."); return; }
+    csvDownload(out.name, out.cols, out.rows);
+    return;
+  }
   const c = computeIns(INS.data);
   const nm = (id) => (c.accs.get(id) || {}).name || "";
   const tm = (id) => (c.accs.get(id) || {}).team || "";
-  if (kind === "accounts") csvDownload("usage-accounts", ["account", "team", "provider", "plan", "monthly_cost", "days_tracked", "weekly_points", "weekly_limits_used", "share_of_usage_pct", "avg_week_pct", "peak_week_pct", "this_week_pct", "blocked_hours", "five_hour_limits_hit", "weekly_limits_hit", "model_share_pct", "active_hours", "sessions", "avg_session_pct", "avg_minutes_to_5h_limit", "cost_per_weekly_limit_used", "suggestion", "reason"],
-    c.rows.map((r) => ({ account: r.a.name, team: r.a.team, provider: r.a.provider, plan: r.a.plan, monthly_cost: r.a.cost, days_tracked: r1(r.tracked), weekly_points: r.t.w, weekly_limits_used: r1(r.t.w / 100),
-      share_of_usage_pct: c.W ? r1(r.t.w / c.W * 100) : 0, avg_week_pct: r.avgWk == null ? "" : r1(r.avgWk), peak_week_pct: r.maxWk == null ? "" : r.maxWk, this_week_pct: r.cur == null ? "" : r.cur,
-      blocked_hours: r1(r.t.blk / 60), five_hour_limits_hit: r.t.hs, weekly_limits_hit: r.t.hw, model_share_pct: (() => { const m = c.models.find((x) => x.share); const x = m && m.per.find((y) => y.r === r); return x && x.share ? r1(x.share.pct) : ""; })(), active_hours: r1(r.t.act / 60), sessions: r.sessions, avg_session_pct: r.avgSess == null ? "" : r1(r.avgSess),
-      avg_minutes_to_5h_limit: r.toLimit == null ? "" : Math.round(r.toLimit), cost_per_weekly_limit_used: r.costPerWeekUsed == null ? "" : r.costPerWeekUsed.toFixed(2), suggestion: r.sugg, reason: r.why })));
-  if (kind === "daily") csvDownload("usage-daily", ["date", "account", "team", "weekly_points", "session_points", "extra_credits"].concat(isAdmin() ? ["usage_credits_usd"] : [], ["active_minutes", "blocked_minutes"]),
-    c.daily.map((x) => ({ date: x.d, account: nm(x.a), team: tm(x.a), weekly_points: x.w, session_points: x.s, extra_credits: x.x, usage_credits_usd: x.u == null ? "" : x.u, active_minutes: x.act, blocked_minutes: x.blk })));
+  if (kind === "accounts") csvDownload("usage-accounts", ["account", "team", "provider", "plan", "monthly_cost", "days_tracked", "weekly_points", "weekly_limits_used", "share_of_usage_pct", "avg_week_pct", "peak_week_pct", "this_week_pct", "blocked_hours", "blocked_hours_working_hours", "five_hour_limits_hit", "weekly_limits_hit", "model_share_pct", "active_hours", "sessions", "avg_session_pct", "avg_minutes_to_5h_limit", "cost_per_weekly_limit_used", "suggestion", "reason", "capacity_points"],
+    c.rows.map((r) => ({ account: r.a.name, team: r.a.team, provider: provOf(r.a), plan: r.a.plan, monthly_cost: r.a.cost, days_tracked: r1(r.tracked), weekly_points: r.t.w, weekly_limits_used: r1(r.t.w / 100),
+      share_of_usage_pct: r1(acctShare(c, r)), avg_week_pct: r.avgWk == null ? "" : r1(r.avgWk), peak_week_pct: r.maxWk == null ? "" : r.maxWk, this_week_pct: r.cur == null ? "" : r.cur,
+      blocked_hours: r1(r.t.blk / 60), blocked_hours_working_hours: c.hasW ? r1((r.t.blkw || 0) / 60) : "", five_hour_limits_hit: r.t.hs, weekly_limits_hit: r.t.hw, model_share_pct: (() => { const m = c.models.find((x) => x.share); const x = m && m.per.find((y) => y.r === r); return x && x.share ? r1(x.share.pct) : ""; })(), active_hours: r1(r.t.act / 60), sessions: r.sessions, avg_session_pct: r.avgSess == null ? "" : r1(r.avgSess),
+      avg_minutes_to_5h_limit: r.toLimit == null ? "" : Math.round(r.toLimit), cost_per_weekly_limit_used: r.costPerWeekUsed == null ? "" : r.costPerWeekUsed.toFixed(2), suggestion: r.sugg, reason: r.why, capacity_points: r1(r.tracked / 7 * 100) })));
+  if (kind === "daily") csvDownload("usage-daily", ["date", "account", "team", "weekly_points", "session_points", "extra_credits"].concat(isAdmin() ? ["usage_credits_usd"] : [], ["active_minutes", "blocked_minutes", "blocked_minutes_working_hours"]),
+    c.daily.map((x) => ({ date: x.d, account: nm(x.a), team: tm(x.a), weekly_points: x.w, session_points: x.s, extra_credits: x.x, usage_credits_usd: x.u == null ? "" : x.u, active_minutes: x.act, blocked_minutes: x.blk, blocked_minutes_working_hours: c.hasW ? (x.blkw || 0) : "" })));
   if (kind === "hourly") csvDownload("usage-by-hour", ["account", "team", "weekday", "hour", "weekly_points", "session_points"],
     (INS.data.report.heat || []).filter((x) => inFilter(c.accs.get(x.a))).map((x) => ({ account: nm(x.a), team: tm(x.a), weekday: DOW[x.dow - 1], hour: x.h, weekly_points: x.w, session_points: x.s })));
   if (kind === "windows") csvDownload("usage-windows", ["account", "team", "limit", "kind", "resets_at", "finished", "peak_pct", "hit_limit_at", "first_seen", "last_seen", "samples"],
@@ -1729,6 +2441,39 @@ $("thMore").addEventListener("input", () => setThreshold("ins_more_h", $("thMore
 $("costDone").onclick = () => $("costDlg").close();
 $("costDlg").addEventListener("close", () => { if (INS.open) renderIns(); });
 
+/* working hours in Costs & teams (admin): saved with the other shared preferences; Insights reloads on close because the figure is computed in the database */
+function whNoteText(wh) {
+  if (wh.to < wh.from) return "Runs past midnight: counts as the day it starts on (" + DOW[wh.days[0] - 1] + " " + wh.from + " to " + DOW[wh.days[0] % 7] + " " + wh.to + ").";
+  if (wh.to === wh.from) return "24 hours from " + wh.from + " on each working day.";
+  return "";
+}
+function fillWorkHours() {
+  const wh = workHours(state.prefs || {});
+  document.querySelectorAll("[data-wh-day]").forEach((b) => { b.checked = wh.days.indexOf(Number(b.dataset.whDay)) >= 0; });
+  $("whFrom").value = wh.from; $("whTo").value = wh.to;
+  $("whNote").textContent = whNoteText(wh);
+}
+function saveWorkHours(ev) {
+  const days = Array.from(document.querySelectorAll("[data-wh-day]")).filter((b) => b.checked).map((b) => Number(b.dataset.whDay)).sort((x, y) => x - y);
+  if (!days.length) {
+    if (ev && ev.target && ev.target.dataset && ev.target.dataset.whDay) ev.target.checked = true;
+    $("whNote").textContent = "Keep at least one working day.";
+    return;
+  }
+  const from = $("whFrom").value.slice(0, 5), to = $("whTo").value.slice(0, 5);
+  if (!WH_TIME.test(from) || !WH_TIME.test(to)) { $("whNote").textContent = "Set both times to save working hours."; return; }
+  state.prefs.work_days = days; state.prefs.work_from = from; state.prefs.work_to = to;
+  whDirty = true;
+  $("costStatus").textContent = "Saved";
+  $("whNote").textContent = whNoteText({ days, from, to });
+  savePrefsSoon(600);
+}
+$("insCosts").addEventListener("click", fillWorkHours);
+document.querySelectorAll("[data-wh-day]").forEach((b) => b.addEventListener("change", saveWorkHours));
+$("whFrom").addEventListener("change", saveWorkHours);
+$("whTo").addEventListener("change", saveWorkHours);
+$("costDlg").addEventListener("close", async () => { if (!whDirty) return; whDirty = false; await savePrefsNow(); if (INS.open) loadIns(); });
+
 /* share (admin) */
 let shareTimer = null, shareArmed = false;
 function shareUrl(k) { return location.origin + location.pathname + "#view=" + k; }
@@ -1775,6 +2520,169 @@ $("shareNew").onclick = async () => {
 };
 $("shareDone").onclick = () => $("shareDlg").close();
 $("shareDlg").addEventListener("close", disarmShare);
+
+/* Machines in Costs & teams (admin) */
+const MACH_REPO = "https://github.com/idan-AA/Claude-Usage-Tracker";
+const MACH_STALE_DAYS = 3;
+let machKeyVal = "", machShown = false, machArmed = false, machArmTimer = null, machDirty = false, machSeq = 0;
+const machTimers = Object.create(null);
+const machPending = Object.create(null);
+const MACH_KEY_SAFE = /^[A-Za-z0-9._~-]{32,200}$/;
+const MACH_KEY_UNSAFE_MSG = "This Reporter key is not in the form the function accepts (32 to 200 letters, digits or . _ ~ -), so it cannot be used in a command. Replace the key to get a new one.";
+const machInfo = { now: null, owner: false, by: new Map() };
+function machCmdText(endpoint, key) {
+  return ["git clone " + MACH_REPO, "cd Claude-Usage-Tracker", 'node reporter/claude-usage-reporter.mjs install --endpoint "' + endpoint + '" --key "' + key + '"'].join("\n");
+}
+/* whole days between the Machine's last report and the server's clock; null when either is missing */
+function machAgo(at, now) {
+  if (!at || !now) return null;
+  const a = Date.parse(at), n = Date.parse(now);
+  if (isNaN(a) || isNaN(n)) return null;
+  return Math.floor((n - a) / 86400000);
+}
+function machLeftHtml(m, now, owner) {
+  const k = m.k == null ? "" : m.k;
+  const ago = machAgo(m.at, now);
+  const n30 = Number(m.n30) || 0;
+  let h = "<strong>" + esc(m.mc || k) + "</strong>";
+  if (m.d) h += '<div class="gone">Reported as ' + esc(k) + "</div>";
+  h += '<div class="gone">' + (m.at ? "Last report " + esc(fmtWhen(m.at)) : "Last report unknown") + (m.ver ? ", Claude Code " + esc(m.ver) : "") + ", " + n30 + (n30 === 1 ? " Conversation" : " Conversations") + " in 30 days</div>";
+  if (ago != null && ago >= MACH_STALE_DAYS) h += '<span style="display:inline-block;margin-top:2px;font-size:12px;color:var(--warn-text);background:var(--warn-bg);border-radius:6px;padding:1px 6px">Not reporting for ' + ago + (ago === 1 ? " day" : " days") + "</span>";
+  if (owner && m.own) h += '<div class="gone">Only you see this Machine: its reports are for Personal accounts or emails not connected to an Account.</div>';
+  return h;
+}
+function machRowHtml(m, now, owner) {
+  const k = m.k == null ? "" : m.k;
+  return '<div class="cost-row" style="grid-template-columns:minmax(0,1fr) minmax(0,170px)" data-mach="' + esc(k) + '"><div data-mach-left style="overflow-wrap:anywhere">' + machLeftHtml(m, now, owner) + "</div>" +
+    '<input class="field" data-mach-name maxlength="60" value="' + esc(m.d || "") + '" placeholder="' + esc(k) + '" aria-label="Display name for ' + esc(k) + '" autocomplete="off" data-1p-ignore data-lpignore="true"></div>';
+}
+function machListHtml(list, now, owner) {
+  if (!list || !list.length) return '<p class="empty-note">No Machine has sent reports yet. Run the setup command above on a Machine, then finish a turn in Claude Code.</p>';
+  return '<div class="cost-row hint-muted" style="grid-template-columns:minmax(0,1fr) minmax(0,170px)"><span>Machine</span><span>Display name</span></div>' + list.map((m) => machRowHtml(m, now, owner)).join("");
+}
+function machDisarm() {
+  clearTimeout(machArmTimer); machArmed = false;
+  $("machKeyNew").textContent = "Replace key"; $("machKeyNew").classList.remove("danger-armed");
+}
+function machPaint() {
+  $("machKey").type = machShown ? "text" : "password";
+  $("machKey").value = machKeyVal;
+  const unsafe = !!machKeyVal && !MACH_KEY_SAFE.test(machKeyVal);
+  $("machCmd").value = unsafe ? MACH_KEY_UNSAFE_MSG : machCmdText(API, machShown ? machKeyVal : "********");
+  $("machKeyShow").textContent = machShown ? "Hide key" : "Show key";
+  $("machKeyShow").setAttribute("aria-pressed", String(machShown));
+  const none = !machKeyVal;
+  $("machKeyShow").disabled = none; $("machKeyCopy").disabled = none; $("machKeyNew").disabled = none; $("machCmdCopy").disabled = none || unsafe;
+}
+function machErr(e) {
+  if (e && e.status === 401) { lock("Wrong key"); return ""; }
+  return /unknown action/i.test((e && e.message) || "") ? "The Supabase function is older than this page: redeploy supabase/functions/claude-usage to manage Machines here." : (e && e.message) || "Something went wrong";
+}
+async function machLoad() {
+  if (!isAdmin()) return;
+  const seq = ++machSeq;
+  machShown = false; machKeyVal = ""; machDirty = false; machDisarm();
+  $("hideNames").checked = state.prefs.hide_names === true;
+  $("machStatus").textContent = "Loading…";
+  $("machList").innerHTML = "";
+  machPaint();
+  const [kr, mr] = await Promise.allSettled([call("get_reporter_key", {}), call("machines", {})]);
+  if (seq !== machSeq) return;
+  let msg = "";
+  if (kr.status === "fulfilled") machKeyVal = String(kr.value.reporter_key || "");
+  else msg = machErr(kr.reason);
+  if (mr.status === "fulfilled") {
+    const r = mr.value;
+    machInfo.now = r.now; machInfo.owner = isOwner(); machInfo.by = new Map((r.machines || []).map((m) => [m.k, m]));
+    $("machList").innerHTML = machListHtml(r.machines || [], r.now, isOwner());
+  } else if (!msg) msg = machErr(mr.reason);
+  $("machStatus").textContent = msg;
+  machPaint();
+}
+$("insCosts").addEventListener("click", machLoad);
+$("machKeyShow").addEventListener("click", () => { machShown = !machShown; machPaint(); });
+$("machKeyCopy").addEventListener("click", () => {
+  const fallback = () => { machShown = true; machPaint(); $("machKey").focus(); $("machKey").select(); $("machStatus").textContent = "Press Ctrl+C / Cmd+C to copy"; };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(machKeyVal).then(() => { $("machStatus").textContent = "Key copied"; }, fallback);
+  else fallback();
+});
+$("machCmdCopy").addEventListener("click", () => {
+  if (machKeyVal && !MACH_KEY_SAFE.test(machKeyVal)) return;
+  const txt = machCmdText(API, machKeyVal);
+  const fallback = () => { $("machCmd").value = txt; $("machCmd").focus(); $("machCmd").select(); $("machStatus").textContent = "Press Ctrl+C / Cmd+C to copy"; };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => { $("machStatus").textContent = "Command copied"; }, fallback);
+  else fallback();
+});
+$("machKeyNew").addEventListener("click", async () => {
+  if (!machArmed) {
+    machArmed = true;
+    $("machKeyNew").textContent = "Click again: every Machine stops reporting until set up again"; $("machKeyNew").classList.add("danger-armed");
+    machArmTimer = setTimeout(machDisarm, 5000);
+    return;
+  }
+  machDisarm();
+  $("machKeyNew").disabled = true; $("machStatus").textContent = "Making a new key…";
+  const seq = machSeq;
+  try {
+    const r = await call("rotate_reporter_key", {});
+    if (!r.reporter_key) throw new Error("No key returned");
+    if (seq !== machSeq || !$("costDlg").open) return;
+    machKeyVal = String(r.reporter_key);
+    $("machStatus").textContent = "New key ready. The old key stopped working: run the setup command again on every Machine.";
+  } catch (e) { $("machStatus").textContent = ""; handleErr(e); }
+  finally { machPaint(); }
+});
+$("machList").addEventListener("input", (ev) => {
+  const inp = ev.target.closest && ev.target.closest("[data-mach-name]");
+  if (!inp) return;
+  const row = inp.closest("[data-mach]");
+  if (!row) return;
+  const k = row.getAttribute("data-mach");
+  clearTimeout(machTimers[k]);
+  $("machStatus").textContent = "Saving…";
+  const save = async () => {
+    delete machPending[k];
+    try {
+      const r = await call("rename_machine", { name: k, display_name: inp.value });
+      const m = machInfo.by.get(k);
+      if (m) { m.d = r.d; m.mc = r.mc; }
+      const left = row.querySelector("[data-mach-left]");
+      if (left && m) left.innerHTML = machLeftHtml(m, machInfo.now, machInfo.owner);
+      machDirty = true;
+      $("machStatus").textContent = "Saved";
+      if (!$("costDlg").open && INS.open) { machDirty = false; loadIns(); }
+    } catch (e) {
+      $("machStatus").textContent = machErr(e);
+    }
+  };
+  machPending[k] = save;
+  machTimers[k] = setTimeout(save, 600);
+});
+$("hideNames").addEventListener("change", async () => {
+  const box = $("hideNames"), on = box.checked;
+  box.disabled = true; $("machStatus").textContent = "Saving…";
+  try {
+    await call("set_hide_names", { on });
+    if (on) state.prefs.hide_names = true; else delete state.prefs.hide_names;
+    $("machStatus").textContent = "Saved";
+  } catch (e) {
+    box.checked = !on;
+    $("machStatus").textContent = machErr(e);
+  } finally { box.disabled = false; }
+});
+$("costDlg").addEventListener("close", async () => {
+  machSeq++;
+  machKeyVal = ""; machShown = false; machDisarm(); machPaint();
+  /* run any rename still waiting on its 600 ms timer, then refresh Insights */
+  const saves = Object.keys(machPending).map((k) => { clearTimeout(machTimers[k]); return machPending[k](); });
+  await Promise.allSettled(saves);
+  if (machDirty && INS.open) { machDirty = false; loadIns(); }
+});
+$("insBody").addEventListener("click", (ev) => {
+  if (!ev.target.closest("[data-conv-setup]") || !isAdmin()) return;
+  $("insCosts").click();
+  setTimeout(() => { const b = $("machBox"); if (b && b.scrollIntoView) b.scrollIntoView({ block: "start" }); }, 0);
+});
 
 /* boot */
 (async function init() {

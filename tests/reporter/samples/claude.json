@@ -1,0 +1,19 @@
+{
+  "oauthAccount": {
+    "accountUuid": "acc-2",
+    "emailAddress": "signed-in@example.test"
+  },
+  "knownAccounts": {
+    "acc-1": {
+      "emailAddress": "first@example.test"
+    },
+    "acc-2": {
+      "emailAddress": "second@example.test"
+    }
+  },
+  "projects": {
+    "x": {
+      "note": "ignored"
+    }
+  }
+}
