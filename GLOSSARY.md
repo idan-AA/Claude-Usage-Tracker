@@ -64,6 +64,10 @@ _Avoid_: Limited, capped, throttled
 Time during which an **Account**'s **Session limit** or **Weekly limit** went up. Not the same as **Working hours**.
 _Avoid_: Busy time
 
+**Forecast**:
+When an **Account** is expected to reach 100% of its **Weekly limit**, at the pace of its last 7 days, if that happens before its **Limit window** ends.
+_Avoid_: Prediction, ETA, projection
+
 **Insights**:
 The view that turns usage history into findings, figures and **Suggestions** for any range, **Team** or **Account**.
 _Avoid_: Statistics, stats, history, analytics
@@ -94,9 +98,29 @@ _Avoid_: Repo, workspace, path
 How reported tokens split across models. Distinct from **Model share**, which is the provider's Fable-versus-other split of **Weekly limit** points.
 _Avoid_: Model breakdown, model share
 
+**Largest context**:
+The most input plus cache tokens sent in one request of a **Conversation**. Insights lists the **Conversations** whose largest context reached a mark the admin sets (150K tokens unless changed).
+_Avoid_: Context size, window
+
 **Weighted tokens**:
-One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count.
+One estimated figure for a **Conversation** that weighs each token kind and model. An estimate, not the provider's count. 1 = one fresh input token on Opus 5.5, weighed by public API price ratios.
 _Avoid_: Cost, credits, score
+
+**Estimated Points**:
+A **Conversation**'s share of its **Account**'s weekly **Points**, worked out from **Weighted tokens**. An estimate.
+_Avoid_: Cost, real points
+
+**Coverage**:
+How much of an **Account**'s weekly **Points** in a range happened during **Active time** with **Conversation** reports.
+_Avoid_: Completeness
+
+**Display name**:
+The name an admin gives a **Machine**; shown everywhere instead of the name the **Reporter** sent.
+_Avoid_: Alias, nickname
+
+**Neutral label**:
+What viewers see instead of a **Project** or **Machine** name when names are hidden, such as "Project 7QKD2M". The same name always gets the same label.
+_Avoid_: Alias, pseudonym, hash
 
 **Agent kind**:
 Whether a part of a **Conversation** was done by the main agent or by a sub-agent it started. Not the **Reporter**.
@@ -107,5 +131,5 @@ A key that can only send **Conversation** reports.
 _Avoid_: API key, machine key, token
 
 **Working hours**:
-The hours and weekdays the admin sets, used for the second **Blocked** figure.
+The weekdays and hours of the day the admin sets for everyone (default Monday to Friday, 9:00 to 18:00). **Blocked** time inside them is the second **Blocked** figure, next to the all-hours one. They are read in the time zone of the person viewing **Insights**. Hours that end at or before they start run past midnight and belong to the weekday they start on.
 _Avoid_: Office hours, business hours
