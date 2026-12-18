@@ -218,7 +218,7 @@ Why the function goes before the page: a new page against an older function show
 
 1. Run `supabase/migrations/202612030001_schema.sql` in the Supabase SQL editor (then, once, the backfill above). It is the full schema: it creates the tables and history views, creates the Conversation tables and the Reporter key, schedules the 5-minute check (pg_cron + pg_net; the function URL is in the last statement), generates the keys on a first install, and locks the tables to the edge function. It is safe to run again and on an existing installation (existing keys and accounts are kept; existing accounts default to `claude`). On a first install, get your admin key with `select dashboard_key from claude_usage_config;`.
 2. Deploy the function: `supabase functions deploy claude-usage --no-verify-jwt`, or paste `supabase/functions/claude-usage/index.ts` into the function editor in the Supabase dashboard.
-3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html` and `_headers` (security headers).
+3. Deploy the `netlify-deploy` folder to Netlify: either drag the folder onto Netlify, or connect this repo (`netlify.toml` already sets it as the publish folder). The folder holds `index.html`, `insights-measures.js` (the **Insights** figures, loaded by the page) and `_headers` (security headers). Deploy all three together.
 
 ## Running the tests
 
@@ -235,3 +235,16 @@ Steps 1 to 4, 6 and 7 need Docker.
 5. Without Docker you can still type-check: `npx -y deno@2.1.4 check supabase/functions/claude-usage/index.ts tests/endpoint/*.ts tests/unit/*.ts tests/fixtures/*.ts`.
 6. To check the page by hand, temporarily set `const API` in `netlify-deploy/index.html` to `http://127.0.0.1:54321/functions/v1/claude-usage`, open the file in a browser, and sign in with the local owner, admin and view keys. Never commit that change.
 7. Run `supabase stop` when you are done.
+
+## Testing the Insights figures
+
+The figures behind **Insights** live in `netlify-deploy/insights-measures.js`. The page loads that file; the **Team** and **Account** filters still run in the browser.
+
+Run the tests with `node --test tests/insights/` (Node 18 or newer, nothing to install).
+
+- The sample in `tests/insights/sample.json` is hand-made, with made-up names ("Account A", team "Design") and fake ids. It is never real data.
+- `tests/insights/expected.json` holds the figures for each sample scenario. It was captured from the page on `main` before the figures moved (`git show main:netlify-deploy/index.html > <tmp file>`, then `node tests/insights/capture.js --page <tmp file>`), and captured again the same way after `main` gained Working hours and Capacity per provider, before the move was redone on that code. The `working-hours` scenario gives each row blocked minutes inside Working hours as a fixed share of its blocked minutes, because the sample itself has none.
+- `node tests/insights/capture.js` (no flag) writes the same file from `insights-measures.js` instead. Add `--out <file>` to write somewhere else and compare.
+- Re-capture `expected.json` only in a ticket that intentionally changes a figure, and explain the changed figures in that ticket's PR. Never re-capture to make a failing move or refactor pass: a failing test means the figures changed.
+- If the move is redone on a changed page, capture from that page first with `--page`, then move the code and run the tests. Four places may need to follow the page's changes: the list of result fields in `measures.test.js`; any new page setting the figures read (for example from `state.prefs`), which becomes another argument of `computeIns`; the page settings `capture.js --page` sets for each scenario; and the line-by-line move check in `docs/autopilot/ticket-19/PLAN.md` (Slice 2.1), whose table of changed lines grows with them.
+- The tests run in the New York time zone on purpose: the figures use local days, so the expected output is only valid in one fixed zone. Both scripts set it at the top.
