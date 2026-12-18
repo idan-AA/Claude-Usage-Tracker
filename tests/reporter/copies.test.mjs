@@ -1,7 +1,6 @@
 // A request copied into a resumed or forked Conversation's file is counted only where it was made.
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
 import { runHook, runReporter, assertPost } from "./helpers.mjs";
 
 const rowOf = (c, day) => c.rows.find((r) => r.day === day);

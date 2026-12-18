@@ -1491,7 +1491,7 @@ function computeIns(d) {
   const costRows = rows.filter((r) => r.periodCost != null);
   const sub = costRows.length ? sum(costRows, (r) => r.periodCost) : null;
   const cost = sub == null && !(U > 0) ? null : (sub || 0) + (U || 0);
-  const costCap = sum(costRows, (r) => r.tracked / 7 * 100), costUsed = sum(costRows, (r) => r.t.w);
+  const costCap = sum(costRows, (r) => r.tracked / 7 * 100);
   const unused = costCap > 0 ? sum(byProv.filter((b) => b.costCap > 0), (b) => b.sub * Math.max(0, 1 - b.costUsed / b.costCap)) : null;
   const P_ = ptot ? { W: sum(ptot, (t) => t.w), BLK: sum(ptot, (t) => t.blk), BLKW: hasW ? sum(ptot, (t) => t.blkw || 0) : sum(ptot, (t) => t.blk), ACT: sum(ptot, (t) => t.act), HW: sum(ptot, (t) => t.hw), HITS: sum(ptot, (t) => t.hs + t.hw) } : null;
 

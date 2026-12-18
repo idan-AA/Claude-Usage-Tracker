@@ -1,7 +1,7 @@
 // Requests in a transcript that records no Account are charged to the signed-in Account only from the install time on.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startServer, makeEnv, useSample, runReporter, hookInput, assertPost, runHook, readLog, TEST_KEY, SAMPLES, sweepEnv, makeTranscript, putTranscript, setAge, readState, runHookFor, postedIds } from "./helpers.mjs";
+import { startServer, makeEnv, useSample, runReporter, assertPost, runHook, readLog, TEST_KEY, SAMPLES, sweepEnv, makeTranscript, putTranscript, readState, runHookFor, postedIds } from "./helpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 

@@ -140,6 +140,7 @@ export async function post(
   action: string,
   body: Record<string, unknown>,
   key: string | null,
+  // deno-lint-ignore no-explicit-any
 ): Promise<{ status: number; json: any }> {
   assertLocal();
   const res = await fetch(FUNCTION_URL, {
@@ -149,6 +150,7 @@ export async function post(
     signal: AbortSignal.timeout(15_000), // a hung function fails the test instead of hanging the run
   });
   const text = await res.text(); // always consume the body
+  // deno-lint-ignore no-explicit-any
   let json: any = null;
   try {
     json = JSON.parse(text);
@@ -227,7 +229,7 @@ export async function seedSnapshots(
             jsonb_build_array(jsonb_build_object('key', 'seven_day', 'label', 'Weekly', 'kind', 'weekly',
                                                  'percent', x.percent, 'resets_at', $4::text)),
             false
-       from jsonb_to_recordset($5::jsonb) as x(at timestamptz, percent numeric)`,
+       from jsonb_to_recordset($5::text::jsonb) as x(at timestamptz, percent numeric)`,
     [
       accountId,
       opts.name,

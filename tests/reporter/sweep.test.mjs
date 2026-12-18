@@ -377,14 +377,14 @@ test("S19 an unreachable endpoint: only the current post is tried, the backlog i
 
 test("S19b an answer of 401, 403, 404, 405, 413 or 500 to the current post also skips the sweep; 200 and 400 do not", async (t) => {
   for (const status of [401, 403, 404, 405, 413, 500]) {
-    const { server, e } = await sweepEnv(t, { mode: (body, i) => (i === 0 ? { status, json: { error: "no" } } : OK) });
+    const { server, e } = await sweepEnv(t, { mode: (_body, i) => (i === 0 ? { status, json: { error: "no" } } : OK) });
     const a = put(e, "conv-a", { folder: F1, ageMs: 10 * MIN });
     put(e, "conv-b", { folder: F2, ageMs: 9 * MIN });
     await hook(e, a);
     assert.equal(server.requests.length, 1, "status " + status);
     assert.match(readLog(e.env), /info sweep skipped: the endpoint did not accept the last report/, "status " + status);
   }
-  const { server, e } = await sweepEnv(t, { mode: (body, i) => (i === 0 ? { status: 400, json: { error: "conversations[0].rows[0].model: must be 1 to 100 printable characters" } } : OK) });
+  const { server, e } = await sweepEnv(t, { mode: (_body, i) => (i === 0 ? { status: 400, json: { error: "conversations[0].rows[0].model: must be 1 to 100 printable characters" } } : OK) });
   const a = put(e, "conv-a", { folder: F1, ageMs: 10 * MIN });
   put(e, "conv-b", { folder: F2, ageMs: 9 * MIN });
   await hook(e, a);

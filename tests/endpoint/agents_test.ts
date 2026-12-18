@@ -61,7 +61,7 @@ async function seedSnaps(acc: { id: string; email: string; name: string }, snaps
     const meters = [{ key: "seven_day", label: "Weekly / all models", kind: "weekly", percent: p, resets_at: RESET }];
     await dbQuery(
       `insert into claude_usage_history (account_id, provider, account_name, account_email, taken_at, meters, personal)
-       values ($1, 'claude', $2, $3, $4::timestamptz, $5::jsonb, false)`,
+       values ($1, 'claude', $2, $3, $4::timestamptz, $5::text::jsonb, false)`,
       [acc.id, acc.name, acc.email, t.toISOString(), JSON.stringify(meters)],
     );
   }

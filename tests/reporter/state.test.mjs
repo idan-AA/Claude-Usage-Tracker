@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { startServer, readLog, makeTranscript, putTranscript, setAge, readState, sweepEnv, runHookFor, postedIds } from "./helpers.mjs";
+import { readLog, makeTranscript, putTranscript, setAge, readState, sweepEnv, runHookFor, postedIds } from "./helpers.mjs";
 
 const F1 = "C--work-project-one";
 const F2 = "C--work-project-two";

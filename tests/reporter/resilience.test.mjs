@@ -66,7 +66,7 @@ test("E7 a missing transcript is logged without its path", async (t) => {
 });
 
 test("E7b a transcript path that is a folder is logged", async (t) => {
-  const { r, log, e } = await runHook(t, { sample: "counting.jsonl" });
+  const { r, e } = await runHook(t, { sample: "counting.jsonl" });
   quiet(r);
   const r2 = await runReporter([], { env: e.env, stdin: hookInput({ session_id: "conv-1", transcript_path: e.claudeDir, cwd: e.root }) });
   quiet(r2);

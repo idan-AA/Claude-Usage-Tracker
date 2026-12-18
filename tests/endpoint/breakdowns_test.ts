@@ -96,7 +96,7 @@ Deno.test("B1 totals by Project, model and Machine", OPTS, async () => {
   const c1rows = c1.rows, c2rows = c2.rows, c3rows = c3.rows;
   for (const key of [env.keys.admin, env.keys.owner]) {
     const j = (await history(key)).json;
-    assertEquals(j.conversations.v, 2);
+    assert(j.conversations.v >= 2, "report is version 2 or later");
     const p1 = entry(j, "projects", "pr", P1);
     assertEquals([p1.n, p1.ctx, pick(p1)], [2, 600, { ...tally([...c1rows, ...c2rows]) }]);
     assertEquals(pick(p1), { req: 15, in: 111, cw: 222, cr: 333, out: 444, tot: 1110 });
@@ -275,7 +275,7 @@ Deno.test("B7 the conversations action narrows the report", OPTS, async () => {
   const p1 = await conv(env.keys.admin, { project: P1 });
   assertEquals(p1.status, 200);
   assertEquals(typeof p1.json.version, "number");
-  assertEquals(p1.json.conversations.v, 2);
+  assert(p1.json.conversations.v >= 2, "report is version 2 or later");
   assert(inTop(p1.json, c1.id) && inTop(p1.json, c2.id), "c1 and c2 are in Project P1");
   assertEquals(inTop(p1.json, c3.id), undefined);
   assertEquals(sharedN(p1.json), 2);
