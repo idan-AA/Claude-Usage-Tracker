@@ -1,5 +1,5 @@
 # Autopilot state (ticket #18)
-Cycle: 1 (ticket #18 only)   Phase: PR (STOPPED before commit)
+Cycle: 1 (ticket #18 only)   Phase: PR (open as #31; merged with main 2026-12-18, version moved to 7)
 Branch: autopilot/ticket-18-raw-response-removed   Base: autopilot/ticket-17-codex-limits (ticket #17, PR #28 open; base commit bf36ef5)
 Worktree: C:/Users/Idan Malka/Desktop/Netlify/.claude/worktrees/ticket-18
 Scope: ticket #18 only (spec #13), the last ticket of the Limits half.

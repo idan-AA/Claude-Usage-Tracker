@@ -46,12 +46,12 @@ Deno.test("T1 the database script is safe to run twice more", OPTS, async () => 
   assertEquals((await ingest([c])).status, 200);
   const readKeys = () =>
     dbQuery("select dashboard_key, view_key, owner_key, reporter_key from claude_usage_config where id = 1");
-  const keysBefore = await readKeys();
+  const keysBefore = JSON.stringify(await readKeys());
   const before = findTop((await ownerHistory()).json, c.id);
   assert(before, "ingested Conversation is in Insights");
   await applySchema();
   await applySchema();
-  assertEquals(await readKeys(), keysBefore);
+  assertEquals(JSON.stringify(await readKeys()), keysBefore);
   assertEquals(findTop((await ownerHistory()).json, c.id), before);
 });
 
@@ -178,7 +178,7 @@ Deno.test("T8 a Conversation shows every field", OPTS, async () => {
   const c = makeConversation(env.shared.email, rows);
   assertEquals((await ingest([c])).status, 200);
   const r = await ownerHistory();
-  assert(r.json.version >= 5, "function version 5 or later");
+  assert(r.json.version >= 5, "function version");
   const e = findTop(r.json, c.id);
   assert(e, "Conversation present");
   const sum = (k: keyof RowIn) => rows.reduce((s, x) => s + Number(x[k]), 0);
@@ -276,7 +276,6 @@ Deno.test("T12 viewers get no cost field or email", OPTS, async () => {
 Deno.test("T13 the setup check covers the Conversation tables", OPTS, async () => {
   const r = await post("list", {}, env.keys.admin);
   assertEquals(r.status, 200);
-  assert(r.json.version >= 5, "function version 5 or later");
+  assert(r.json.version >= 5, "function version");
   assertEquals(r.json.setup.conversations, true);
 });
-

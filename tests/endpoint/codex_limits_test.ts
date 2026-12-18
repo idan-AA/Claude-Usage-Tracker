@@ -20,7 +20,7 @@ const ids: Record<string, string> = {};
 for (const n of NAMES) {
   const [r] = await dbQuery<{ id: string }>(
     `insert into claude_usage_accounts (provider, kind, name, account_email, sealed_access, last_fetched_at, last_usage)
-     values ('codex', 'oauth', $1, $2, 'test', '2999-01-01', $3::jsonb) returning id`,
+     values ('codex', 'oauth', $1, $2, 'test', '2999-01-01', $3::text::jsonb) returning id`,
     [`Codex limits ${n} ${env.run}`, `codex-limits-${n}-${env.run}@example.test`, JSON.stringify(CODEX_SAMPLES[n])],
   );
   ids[n] = r.id;

@@ -16,12 +16,12 @@ const SPEND = { key: "spend", label: "Usage credits ($)", kind: "spend", percent
 // One Claude and one Codex Account, made up for this run. Looked up later by the ids created here.
 const [claude] = await dbQuery<{ id: string }>(
   `insert into claude_usage_accounts (provider, kind, name, account_email, sealed_access, last_fetched_at, last_usage)
-   values ('claude', 'setup_token', $1, $2, 'test', '2999-01-01', $3::jsonb) returning id`,
+   values ('claude', 'setup_token', $1, $2, 'test', '2999-01-01', $3::text::jsonb) returning id`,
   [`Roles full ${env.run}`, `roles-full-${env.run}@example.test`, JSON.stringify(SAMPLES.full)],
 );
 const [codex] = await dbQuery<{ id: string }>(
   `insert into claude_usage_accounts (provider, kind, name, account_email, sealed_access, last_fetched_at, last_usage)
-   values ('codex', 'oauth', $1, $2, 'test', '2999-01-01', $3::jsonb) returning id`,
+   values ('codex', 'oauth', $1, $2, 'test', '2999-01-01', $3::text::jsonb) returning id`,
   [`Roles codex ${env.run}`, `roles-codex-${env.run}@example.test`, JSON.stringify(CODEX_SAMPLES.normal)],
 );
 
@@ -50,7 +50,7 @@ const withoutCredits = (rows: Row[]): Row[] =>
 Deno.test("L1 no role gets the raw response", OPTS, async () => {
   for (const key of [env.keys.owner, env.keys.admin, env.keys.viewer]) {
     const json = await list(key);
-    assertEquals(json.version, 6);
+    assertEquals(json.version, 7);
     assert(json.accounts.length >= 2, "the list has Accounts");
     for (const a of json.accounts) assert(!("usage" in a), `Account ${a.id} has no usage`);
   }
@@ -88,10 +88,10 @@ Deno.test("L4 a viewer sees every Limit, availability, reset and share an admin 
   }
 });
 
-Deno.test("L5 ping reports version 6 to every role", OPTS, async () => {
+Deno.test("L5 ping reports version 7 to every role", OPTS, async () => {
   for (const key of [env.keys.owner, env.keys.admin, env.keys.viewer]) {
     const r = await post("ping", {}, key);
     assertEquals(r.status, 200);
-    assertEquals(r.json.version, 6);
+    assertEquals(r.json.version, 7);
   }
 });
