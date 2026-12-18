@@ -17,7 +17,7 @@ const ids: Record<string, string> = {};
 for (const n of CLAUDE_SAMPLES) {
   const [r] = await dbQuery<{ id: string }>(
     `insert into claude_usage_accounts (provider, kind, name, account_email, sealed_access, last_fetched_at, last_usage)
-     values ('claude', 'setup_token', $1, $2, 'test', '2999-01-01', $3::jsonb) returning id`,
+     values ('claude', 'setup_token', $1, $2, 'test', '2999-01-01', $3::text::jsonb) returning id`,
     [`Limits ${n} ${env.run}`, `limits-${n}-${env.run}@example.test`, JSON.stringify(SAMPLES[n])],
   );
   ids[n] = r.id;
