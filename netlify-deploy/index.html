@@ -585,6 +585,8 @@ function humanize(k) {
 }
 function isNum(n) { return typeof n === "number" && isFinite(n); }
 function isMeter(v) { return v && typeof v === "object" && isNum(v.utilization); }
+function isClaude(a) { return a.provider !== "codex"; }
+function limitsMissing() { return state.accounts.some((a) => isClaude(a) && !Array.isArray(a.limits)); }
 function hiddenSet() { return new Set(Array.isArray(state.prefs.hidden) ? state.prefs.hidden : []); }
 function sortMode() {
   const ok = (m) => ["custom", "room", "reset", "name"].indexOf(m) >= 0;
@@ -655,21 +657,21 @@ function allMeters(usage) {
   if (x && typeof x === "object" && x.is_enabled === true) out.push({ key: "extra_usage", label: "Extra usage", v: x, extra: true });
   return out;
 }
-function buildMeters(usage, showAll) {
-  const out = allMeters(usage);
+function buildMeters(a, showAll) {
+  const out = isClaude(a)
+    ? (Array.isArray(a.limits) ? a.limits : []).map((r) => ({ key: r.key, label: r.label, v: { utilization: r.percent, resets_at: r.resets_at, used_credits: r.used_credits, monthly_limit: r.monthly_limit }, crit: !!r.critical, noSession: !!r.no_session, tag: r.not_in_use ? "not in use" : "", extra: r.kind === "extra" }))
+    : allMeters(a.usage);
   if (showAll) return out;
   const hid = hiddenSet();
   return out.filter((m) => !hid.has(m.key));
 }
-function breakdownRows(usage) {
-  const b = usage && usage.seven_day_breakdown;
-  const rows = b && Array.isArray(b.rows) ? b.rows : [];
+function breakdownRows(a) {
+  const rows = isClaude(a) && Array.isArray(a.product_shares) ? a.product_shares : [];
   return rows.filter((r) => r && isNum(r.percent) && r.percent > 0)
-    .map((r, i) => ({ label: String(r.display_name || r.key || "Other"), p: r.percent, key: String(r.key || ""), i }))
-    .sort((x, y) => y.p - x.p || x.i - y.i);
+    .map((r, i) => ({ label: String(r.label), p: r.percent, key: String(r.key || ""), i }));
 }
-function breakdownHtml(usage) {
-  const rows = breakdownRows(usage);
+function breakdownHtml(a) {
+  const rows = breakdownRows(a);
   if (!rows.length) return "";
   const order = ["claude_code", "chat", "cowork", "other"];
   const col = (r, n) => { const j = order.indexOf(r.key); return "var(--seg-" + (j >= 0 ? j + 1 : 5) + ")"; };
@@ -682,6 +684,12 @@ function fmtPct(p) { return (Math.round(p * 10) / 10).toString() + "%"; }
 /* availability: how blocked is this account right now */
 function avail(a) {
   const none = { p: null, limited: false, until: null };
+  if (isClaude(a)) {
+    const v = a.availability;
+    if (!v || typeof v !== "object") return none;
+    const t = v.until ? new Date(v.until).getTime() : NaN;
+    return { p: isNum(v.percent) ? v.percent : null, limited: v.blocked === true, until: isNaN(t) ? null : t };
+  }
   const u = a.usage;
   if (!u || typeof u !== "object") return none;
   const blk = allMeters(u).filter((m) => m.block);
@@ -699,6 +707,10 @@ function avail(a) {
   return { p, limited, until };
 }
 function fiveHourReset(a) {
+  if (isClaude(a)) {
+    const t = a.session_resets_at ? new Date(a.session_resets_at).getTime() : NaN;
+    return isNaN(t) ? null : t;
+  }
   const u = a.usage;
   if (!u || typeof u !== "object") return null;
   const m = allMeters(u).find((x) => x.key === "five_hour" || x.key === "codex:codex:primary");
@@ -745,8 +757,14 @@ function weeklyForecast(inp) {
   if (eta < resetsAt) return Object.assign({ state: "eta", eta }, stats);
   return Object.assign({ state: "after_reset", atReset: pct + rate * (resetsAt - now) / 60000 }, stats);
 }
-/* the account's main weekly limit right now: Claude's all-models weekly, or Codex's own weekly window */
-function weeklyMeterOf(usage) {
+/* the Account's Weekly limit right now: the Limit the function marks as weekly */
+function weeklyMeterOf(a) {
+  if (!a) return null;
+  if (Array.isArray(a.limits)) {
+    const r = a.limits.find((x) => x && x.kind === "weekly" && isNum(x.percent));
+    return r ? { key: r.key, p: r.percent, resetsAt: r.resets_at || null } : null;
+  }
+  const usage = a.usage;
   if (!usage || typeof usage !== "object") return null;
   if (Array.isArray(usage.codex_windows)) {
     const w = usage.codex_windows.find((x) => x && x.bucket === "Codex" && x.minutes === 10080 && isNum(x.percent));
@@ -757,7 +775,7 @@ function weeklyMeterOf(usage) {
 }
 function forecastFor(a) {
   if (!a) return { state: "none", why: "not_tracked" };
-  const wk = weeklyMeterOf(a.usage), av = avail(a);
+  const wk = weeklyMeterOf(a), av = avail(a);
   const ready = FC.key === state.key && FC.rows != null;
   const f = weeklyForecast({
     pct: wk ? wk.p : null, resetsAt: wk && wk.resetsAt ? new Date(wk.resetsAt).getTime() : null, now: Date.now(),
@@ -866,13 +884,13 @@ function sortedAccounts() {
 }
 function cardHtml(a) {
   const admin = isAdmin();
-  const wkKey = (weeklyMeterOf(a.usage) || {}).key, fcLine = forecastLineHtml(a);
-  const meters = buildMeters(a.usage).map((m) => meterHtml(m, m.key === wkKey ? fcLine : "")).join("");
-  const bd = hiddenSet().has("breakdown") ? "" : breakdownHtml(a.usage);
+  const wkKey = (weeklyMeterOf(a) || {}).key, fcLine = forecastLineHtml(a);
+  const meters = buildMeters(a).map((m) => meterHtml(m, m.key === wkKey ? fcLine : "")).join("");
+  const bd = hiddenSet().has("breakdown") ? "" : breakdownHtml(a);
   let body;
   if (meters || bd) body = (meters ? '<div class="meters">' + meters + "</div>" : "") + bd;
-  else if (buildMeters(a.usage, true).length || breakdownRows(a.usage).length) body = '<div class="empty-note">All limits hidden</div>';
-  else if ((!a.usage || a.provider === "codex") && !a.error) body = '<div class="empty-note">No usage data yet</div>';
+  else if (buildMeters(a, true).length || breakdownRows(a).length) body = '<div class="empty-note">All limits hidden</div>';
+  else if ((!a.usage || a.provider === "codex" || (isClaude(a) && !Array.isArray(a.limits))) && !a.error) body = '<div class="empty-note">No usage data yet</div>';
   else body = "";
   const editing = state.editingId === a.id;
   const nameHtml = editing
@@ -912,6 +930,7 @@ function setupBanner() {
   if (!isAdmin() || !sv) return "";
   if (sv.version < NEED_VERSION) return "The Supabase function is older than this page, so Reconnect and Insights are switched off. Redeploy supabase/functions/claude-usage, then reload.";
   if (!(sv.version >= 5)) return "The Supabase function is older than this page, so Conversation reports are not shown in Insights. Redeploy supabase/functions/claude-usage, then reload.";
+  if (limitsMissing()) return "The Supabase function is older than this page, so Claude limits are not shown. Redeploy supabase/functions/claude-usage, then reload.";
   const st = sv.setup || {};
   if (st.reconnect === false || st.history === false || st.report === false || st.personal === false || st.conversations === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
   if (st.machines === false) return "The database is missing the latest tables. Run supabase/migrations/202612030001_schema.sql in the Supabase SQL editor again (safe to re-run), then reload.";
