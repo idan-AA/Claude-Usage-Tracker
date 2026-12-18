@@ -17,6 +17,9 @@ function insAccounts(d) {
   (d.accounts || []).forEach((a) => out.set(a.id, { id: a.id, name: a.name, provider: a.provider, plan: a.plan || (out.get(a.id) || {}).plan || "", team: a.team || "", cost: a.monthly_cost, removed: false }));
   return out;
 }
+/* Claude and Codex limits are not comparable, so Capacity and Points are counted per provider (fixed order). Anything that is not "codex" is Claude. */
+const PROVS = [["claude", "Claude"], ["codex", "Codex"]];
+function provOf(acc) { return acc && acc.provider === "codex" ? "codex" : "claude"; }
 function inFilter(acc, filter) {
   const f = filter;
   if (!f) return true;
@@ -31,6 +34,7 @@ function computeIns(d, filter, th, at) {
   const keep = (id) => inFilter(accs.get(id), filter);
   const now = new Date(at).getTime(), since = new Date(R.since).getTime();
   const days = d.days;
+  const hasW = !!(R.wh && typeof R.wh === "object");
   const totals = (R.totals || []).filter((t) => keep(t.a));
   /* trends only when tracking already ran for the whole previous period */
   const prevTracked = P && R.first_at && new Date(R.first_at).getTime() <= new Date(R.since).getTime() - days * 86400000 + 86400000;
@@ -87,32 +91,45 @@ function computeIns(d, filter, th, at) {
     const toLimit = ss.filter((w) => w.hit).map((w) => (new Date(w.hit).getTime() - (w.end - (w.mins || 300) * 60000)) / 60000).filter((m) => m >= 0);
     const avgWk = wkDone.length ? avg(wkDone.map((w) => w.peak)) : (cur ? cur.peak : null);
     const blkPerWeek = t.blk / Math.max(1, tracked / 7);
+    const blkwPerWeek = hasW ? (t.blkw || 0) / Math.max(1, tracked / 7) : blkPerWeek;
     const pt = ptot ? ptot.find((x) => x.a === t.a) : null;
     const periodCost = a.cost != null ? a.cost * tracked / 30.44 : null;
     let sugg = "ok", why = "Usage fits the plan.";
-    if (blkPerWeek >= th.moreH * 60 || t.hw > 0) { sugg = "more"; why = "Blocked " + hrs(blkPerWeek) + " a week on average" + (t.hw ? " and hit the weekly limit " + t.hw + "×" : "") + "."; }
+    if (blkwPerWeek >= th.moreH * 60 || t.hw > 0) { sugg = "more"; why = "Blocked " + hrs(blkwPerWeek) + " a week" + (hasW ? " in working hours" : "") + " on average" + (t.hw ? " and hit the weekly limit " + t.hw + "×" : "") + "."; }
     else if (avgWk != null && avgWk < th.under && tracked >= 7) { sugg = "less"; why = "Uses " + Math.round(avgWk) + "% of its weekly limit on average, under the " + th.under + "% threshold."; }
     const ms = modelShare((w) => w.a === t.a);
     return { a, t, pt, tracked, avgWk, maxWk: wkDone.length ? Math.max.apply(null, wkDone.map((w) => w.peak)) : null, cur: cur ? cur.peak : null,
       sessions: ss.length, avgSess: avg(ss.map((w) => w.peak)), toLimit: avg(toLimit), periodCost, ms,
       costPerWeekUsed: periodCost != null && t.w > 0 ? periodCost / (t.w / 100) : null, sugg, why };
   }).sort((x, y) => y.t.w - x.t.w);
+  /* per provider (D1): Capacity, Points and costs never mix Claude and Codex */
+  const prevPr = new Map(((P && P.names) || []).map((n) => [n.a, n.pr]));
+  const provId = (id) => provOf(accs.get(id) || { provider: prevPr.get(id) });
+  const byProv = PROVS.map(([p, label]) => {
+    const pr = rows.filter((r) => provOf(r.a) === p);
+    if (!pr.length) return null;
+    const cr = pr.filter((r) => r.periodCost != null);
+    return { p, label, W: sum(pr, (r) => r.t.w), capacity: sum(pr, (r) => r.tracked / 7 * 100), wks: Math.max(1 / 7, Math.max(...pr.map((r) => r.tracked)) / 7),
+      sub: cr.length ? sum(cr, (r) => r.periodCost) : null, costCap: sum(cr, (r) => r.tracked / 7 * 100), costUsed: sum(cr, (r) => r.t.w),
+      PW: ptot ? sum(ptot.filter((t) => provId(t.a) === p), (t) => t.w) : null };
+  }).filter(Boolean);
 
   const W = sum(totals, (t) => t.w), X = sum(totals, (t) => t.x), U = sum(totals, (t) => t.u);
   const BLK = sum(totals, (t) => t.blk), ACT = sum(totals, (t) => t.act), HS = sum(totals, (t) => t.hs), HW = sum(totals, (t) => t.hw);
+  const BLKW = hasW ? sum(totals, (t) => t.blkw || 0) : BLK;
   const capacity = sum(rows, (r) => r.tracked / 7 * 100);
   const costRows = rows.filter((r) => r.periodCost != null);
   const sub = costRows.length ? sum(costRows, (r) => r.periodCost) : null;
   const cost = sub == null && !(U > 0) ? null : (sub || 0) + (U || 0);
-  const costCap = sum(costRows, (r) => r.tracked / 7 * 100), costUsed = sum(costRows, (r) => r.t.w);
-  const unused = costCap > 0 ? sub * Math.max(0, 1 - costUsed / costCap) : null;
-  const P_ = ptot ? { W: sum(ptot, (t) => t.w), BLK: sum(ptot, (t) => t.blk), ACT: sum(ptot, (t) => t.act), HW: sum(ptot, (t) => t.hw), HITS: sum(ptot, (t) => t.hs + t.hw) } : null;
+  const costCap = sum(costRows, (r) => r.tracked / 7 * 100);
+  const unused = costCap > 0 ? sum(byProv.filter((b) => b.costCap > 0), (b) => b.sub * Math.max(0, 1 - b.costUsed / b.costCap)) : null;
+  const P_ = ptot ? { W: sum(ptot, (t) => t.w), BLK: sum(ptot, (t) => t.blk), BLKW: hasW ? sum(ptot, (t) => t.blkw || 0) : sum(ptot, (t) => t.blk), ACT: sum(ptot, (t) => t.act), HW: sum(ptot, (t) => t.hw), HITS: sum(ptot, (t) => t.hs + t.hw) } : null;
 
   /* daily series over the whole range (local days) */
   const dayKeys = [];
   for (let t = new Date(since); t.getTime() <= now; t.setDate(t.getDate() + 1)) dayKeys.push(localKey(t));
-  const byDay = new Map(dayKeys.map((k) => [k, { w: 0, blk: 0, act: 0, per: [] }]));
-  daily.forEach((x) => { const b = byDay.get(x.d); if (!b) return; b.w += x.w; b.blk += x.blk; b.act += x.act; if (x.w > 0) b.per.push([x.a, x.w]); });
+  const byDay = new Map(dayKeys.map((k) => [k, { w: 0, blk: 0, blkw: 0, act: 0, per: [] }]));
+  daily.forEach((x) => { const b = byDay.get(x.d); if (!b) return; b.w += x.w; b.blk += x.blk; b.blkw += hasW ? (x.blkw || 0) : x.blk; b.act += x.act; if (x.w > 0) b.per.push([x.a, x.w]); });
 
   /* heat 7x24 */
   const grid = Array.from({ length: 7 }, () => new Array(24).fill(0));
@@ -160,10 +177,10 @@ function computeIns(d, filter, th, at) {
   });
   const rebalance = Array.from(pairs.values()).sort((x, y) => y.min - x.min)[0] || null;
 
-  return { R, accs, rows, W, X, U, BLK, ACT, HS, HW, capacity, cost, sub, unused, P_, dayKeys, byDay, grid, surfaces, other, models, events, wins, now, days, daily, has5h, th, rebalance };
+  return { R, accs, rows, W, X, U, BLK, BLKW, hasW, wh: hasW ? R.wh : null, ACT, HS, HW, capacity, byProv, cost, sub, unused, P_, dayKeys, byDay, grid, surfaces, other, models, events, wins, now, days, daily, has5h, th, rebalance };
 }
 
-const api = { computeIns, insAccounts, inFilter };
+const api = { computeIns, insAccounts, inFilter, PROVS, provOf };
 if (typeof module === "object" && module && module.exports) module.exports = api;
 else globalThis.InsightsMeasures = api;
 })();

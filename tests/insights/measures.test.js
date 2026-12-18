@@ -11,7 +11,7 @@ const { computeIns, inFilter } = require(modulePath);
 const sample = loadSample();
 const results = runModule(sample);
 
-const FIELDS = ["R", "accs", "rows", "W", "X", "U", "BLK", "ACT", "HS", "HW", "capacity", "cost", "sub", "unused", "P_", "dayKeys", "byDay", "grid", "surfaces", "other", "models", "events", "wins", "now", "days", "daily", "has5h", "th", "rebalance"];
+const FIELDS = ["R", "accs", "rows", "W", "X", "U", "BLK", "BLKW", "hasW", "wh", "ACT", "HS", "HW", "capacity", "byProv", "cost", "sub", "unused", "P_", "dayKeys", "byDay", "grid", "surfaces", "other", "models", "events", "wins", "now", "days", "daily", "has5h", "th", "rebalance"];
 
 for (const scenario of sample.scenarios) {
   test("figures match the capture from the page: " + scenario.name, () => {
@@ -23,7 +23,7 @@ test("scenario names in expected.json equal the sample's, in order", () => {
   assert.deepStrictEqual(Object.keys(expected.scenarios), sample.scenarios.map((s) => s.name));
 });
 
-test("the result keeps exactly its 29 fields", () => {
+test("the result keeps exactly its 33 fields", () => {
   assert.deepStrictEqual(expected.fields, FIELDS);
   for (const name of Object.keys(results)) assert.deepStrictEqual(Object.keys(results[name]), FIELDS, name);
 });
