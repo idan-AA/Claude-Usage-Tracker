@@ -157,8 +157,8 @@ Deno.test("W1 shape and weights", OPTS, async () => {
   assert(Array.isArray(j.conversations.wts));
   const wts = j.conversations.wts;
   assertEquals(wts.length, 16);
-  assertEquals(wts[0], { l: "Fable 5.2", in: 2, cw: 2.5, cr: 0.05, out: 10 });
-  assertEquals(wts[wts.length - 1], { l: "Any other model (default)", in: 1, cw: 1.25, cr: 0.05, out: 5 });
+  assertEquals(wts[0], { l: "Fable 5.2", in: 2, cw: 2.5, cw1h: 4, cr: 0.05, out: 10 });
+  assertEquals(wts[wts.length - 1], { l: "Any other model (default)", in: 1, cw: 1.25, cw1h: 2, cr: 0.05, out: 5 });
   assert(j.conversations.top.length > 0);
   for (const r of j.conversations.top) assertEquals(typeof r.wt, "number", `wt of ${r.c}`);
 });
@@ -172,6 +172,28 @@ Deno.test("W2 Weighted tokens per model", OPTS, async () => {
     assert(r, `top row ${c}`);
     assertEquals([n(r.wt), n(r.tot)], [wt, tot], c);
   }
+});
+
+Deno.test("W2b 1-hour cache writes and newer models", OPTS, async () => {
+  // Owner key and one Project of an unmatched email, so no other test's figures move.
+  const PN = `wpr-${R}-n`;
+  const cases: [string, string, number, number][] = [
+    // id, model, 1-hour part of 800 cache writes (plus 1000 cache reads), Weighted tokens
+    ["n1", "claude-opus-5-5", 0, 1050],
+    ["n2", "claude-opus-5-5", 800, 1650],
+    ["n3", "claude-opus-5-6", 400, 1350],
+    ["n4", "claude-sonnet-5-6", 0, 525],
+    ["n5", "claude-opus-5", 0, 1375],
+    ["n6", "claude-opus-5-20260101", 0, 1375],
+    ["n7", "claude-opus-5-7", 0, 1050], // not listed: the family's "Other" row, not Opus 5
+    ["n8", "claude-sonnet-5-10", 0, 525],
+  ];
+  const r = await ingest(cases.map(([c, model, h]) =>
+    makeConversation(UNMATCHED, [{ ...row(model, at(2, 11, 1), at(2, 11, 2), kinds(0, 800, 1000, 0)), cache_write_1h: h }], { id: id(c), project: PN, machine: MW })
+  ));
+  assertEquals(r.status, 200, JSON.stringify(r.json));
+  const j = (await conv(env.keys.owner, { project: PN })).json;
+  for (const [c, model, , wt] of cases) assertEquals(n(top(j, id(c)).wt), wt, `${c} ${model}`);
 });
 
 Deno.test("W3 fully covered Account", OPTS, async () => {

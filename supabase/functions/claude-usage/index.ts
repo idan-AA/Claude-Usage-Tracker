@@ -15,7 +15,7 @@ const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
 const CACHE_MS = 90_000;
 // Bump when the page needs something new from this function; the page warns when they don't match. 7: the account list sends Limits and no raw usage responses.
-const VERSION = 7;
+const VERSION = 8;
 const MIN_FORCE_MS = 20_000;
 
 const cors = {
@@ -774,7 +774,7 @@ function validateIngest(body: any): Record<string, unknown>[] {
     rows.forEach((r: unknown, j: number) => {
       const rp = `${cp}.rows[${j}]`;
       if (!isObj(r)) return bad(rp, "must be an object");
-      only(r, rp, ["day", "model", "agent", "requests", "input", "cache_write", "cache_read", "output", "max_context", "tool_calls", "tool_errors", "first_at", "last_at"], ["email"]);
+      only(r, rp, ["day", "model", "agent", "requests", "input", "cache_write", "cache_read", "output", "max_context", "tool_calls", "tool_errors", "first_at", "last_at"], ["email", "cache_write_1h"]);
       const day = str(r.day, `${rp}.day`, 10, 10, /^\d{4}-\d{2}-\d{2}$/, "a date (YYYY-MM-DD)");
       const t = new Date(day + "T00:00:00Z");
       if (isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== day) bad(`${rp}.day`, "is not a real calendar date");
@@ -784,6 +784,9 @@ function validateIngest(body: any): Record<string, unknown>[] {
       const requests = int(r.requests, `${rp}.requests`, 10_000_000, 1);
       const input = int(r.input, `${rp}.input`, 1e12), cache_write = int(r.cache_write, `${rp}.cache_write`, 1e12);
       const cache_read = int(r.cache_read, `${rp}.cache_read`, 1e12), output = int(r.output, `${rp}.output`, 1e12);
+      // The part of cache_write written to the 1-hour cache. Optional: an earlier Reporter does not send it.
+      const cache_write_1h = "cache_write_1h" in r ? int(r.cache_write_1h, `${rp}.cache_write_1h`, 1e12) : 0;
+      if (cache_write_1h > cache_write) bad(`${rp}.cache_write_1h`, "must not be more than cache_write");
       const max_context = int(r.max_context, `${rp}.max_context`, 1e12);
       const tool_calls = int(r.tool_calls, `${rp}.tool_calls`, 10_000_000), tool_errors = int(r.tool_errors, `${rp}.tool_errors`, 10_000_000);
       if (tool_errors > tool_calls) bad(`${rp}.tool_errors`, "must not be more than tool_calls");
@@ -804,7 +807,7 @@ function validateIngest(body: any): Record<string, unknown>[] {
       seen.add(rk);
       out.push({
         conversation_id: id, day, model, agent: r.agent, account_email: "email" in r ? email(r.email, `${rp}.email`) : cemail,
-        project, machine, client_version: version, requests, input_tokens: input, cache_write_tokens: cache_write,
+        project, machine, client_version: version, requests, input_tokens: input, cache_write_tokens: cache_write, cache_write_1h_tokens: cache_write_1h,
         cache_read_tokens: cache_read, output_tokens: output, max_context, tool_calls, tool_errors,
         first_at: first.toISOString(), last_at: last.toISOString(),
       });

@@ -5,7 +5,7 @@ import path from "node:path";
 import { TEST_KEY, makeEnv, useSample, runReporter, assertPost, runHook } from "./helpers.mjs";
 
 const CONV_KEYS = ["email", "id", "machine", "project", "rows", "version"];
-const ROW_KEYS = ["agent", "cache_read", "cache_write", "day", "first_at", "input", "last_at", "max_context", "model", "output", "requests", "tool_calls", "tool_errors"];
+const ROW_KEYS = ["agent", "cache_read", "cache_write", "cache_write_1h", "day", "first_at", "input", "last_at", "max_context", "model", "output", "requests", "tool_calls", "tool_errors"];
 const MARKER = "ZZMARKER7731";
 const CWD_PARTS = [MARKER + "-parent", "secret-project"];
 

@@ -65,7 +65,7 @@ A Conversation report is a summary of one Claude Code Conversation. It holds one
 
 Insights shows the biggest Conversations under "Where can usage be cut?". Rows with agent kind sub come from the transcripts of the sub-agents a Conversation started; they are reported under that Conversation.
 
-**Weighted tokens and estimated Points.** Weighted tokens weigh each token kind and model by the ratios of the public API prices, from https://platform.claude.com/docs/en/about-claude/pricing as read on 2026-12-17. 1 Weighted token = one fresh input token on Claude Opus 5.5. Cache writes use the 5-minute cache write price; Haiku 5.5 uses its prices for prompts up to 100K tokens; an unknown model of a known family (Fable, Opus, Sonnet, Haiku) uses that family's fallback row, and any other model uses the Opus 5.5 weights. The weights live in one place, the function `claude_usage_weights` in the database script: to correct a weight, edit it there and run the script again. A Conversation's estimated weekly Points = its Account's weekly Points measured during Active time that had Conversation reports, times the Conversation's share of the Account's Weighted tokens in the range (the share is of all the Account's reports, even when the table is narrowed). Points from Active time without reports are not spread over the reported Conversations: Insights shows them as a gap under "Coverage of the reports" and says the picture is partial. Reports with no matching Account get Weighted tokens but no estimated Points. Known limit: a report row covers one UTC day per model with only its first and last activity, so a Conversation active in the morning and the evening counts as reporting in between.
+**Weighted tokens and estimated Points.** Weighted tokens weigh each token kind and model by the ratios of the public API prices, from https://platform.claude.com/docs/en/about-claude/pricing as read on 2026-12-28. 1 Weighted token = one fresh input token on Claude Opus 5.5. A cache write to the 5-minute cache uses that price, and one to the 1-hour cache costs twice the input price; cache writes a Reporter sent without saying which kind count as 5-minute. Haiku 5.5 uses its prices for prompts up to 100K tokens; an unknown model of a known family (Fable, Opus, Sonnet, Haiku) uses that family's fallback row, and any other model uses the Opus 5.5 weights. The weights live in one place, the function `claude_usage_weights` in the database script: to correct a weight, edit it there and run the script again. A Conversation's estimated weekly Points = its Account's weekly Points measured during Active time that had Conversation reports, times the Conversation's share of the Account's Weighted tokens in the range (the share is of all the Account's reports, even when the table is narrowed). Points from Active time without reports are not spread over the reported Conversations: Insights shows them as a gap under "Coverage of the reports" and says the picture is partial. Reports with no matching Account get Weighted tokens but no estimated Points. Known limit: a report row covers one UTC day per model with only its first and last activity, so a Conversation active in the morning and the evening counts as reporting in between.
 
 **Reporter key.** A Reporter key can only send Conversation reports. The database script generates it once. Admins and the owner see, copy and replace it under Insights, Costs & teams, Machines (or get it with `select reporter_key from claude_usage_config;`). Replacing it stops the old key at once; every Machine then needs the setup command run again. A Reporter key must be 32 to 200 letters, digits or . _ ~ - (generated keys are 48 hex characters); the function does not look up any other key.
 
@@ -94,6 +94,7 @@ curl -X POST "https://<project>.supabase.co/functions/v1/claude-usage" \
         "requests": 40,
         "input": 1200,
         "cache_write": 50000,
+        "cache_write_1h": 30000,
         "cache_read": 3400000,
         "output": 41000,
         "max_context": 180000,
@@ -106,7 +107,7 @@ curl -X POST "https://<project>.supabase.co/functions/v1/claude-usage" \
   }'
 ```
 
-A good answer is `{"ok":true,"conversations":1,"rows":1,"inserted":1,"updated":0,"unchanged":0}`. A row may also carry its own `email`, for a Conversation that switched Accounts partway.
+A good answer is `{"ok":true,"conversations":1,"rows":1,"inserted":1,"updated":0,"unchanged":0}`. A row may also carry its own `email`, for a Conversation that switched Accounts partway. `cache_write_1h` is optional: the part of `cache_write` that went to the 1-hour cache.
 
 **Limits.** A batch holds 0 to 200 Conversations, with at most 2,000 rows in all. A Conversation has 1 to 500 rows. The request body can be up to 1,000,000 characters (more gets a 413 answer). A Project is a folder name, never a path. An empty batch is accepted and stores nothing, so you can use it to check a key.
 
@@ -150,7 +151,7 @@ Running install again is safe. It updates the endpoint and key, and never adds t
 
 After updating the script (a new copy of this repository), run install again: the hooks run the copy in `~/.claude/usage-reporter/`. Install also records when the Reporter was first installed on this Machine; it keeps that time on later installs.
 
-**Upgrading from an earlier Reporter.** Run install again to copy the new script. If the earlier Reporter was already installed, install records the time of this install as the install time (the earlier one was not kept). Requests copied into resumed Conversations that the earlier Reporter already sent stay counted twice in Insights, because reports already sent cannot be taken back.
+**Upgrading from an earlier Reporter.** Run install again to copy the new script. If the earlier Reporter was already installed, install records the time of this install as the install time (the earlier one was not kept). A Reporter that reports 1-hour cache writes sends what it reported before once more, over the next turns, so earlier Weighted tokens are corrected too; a Conversation whose transcript Claude Code has since deleted keeps its old figure. Deploy the database script and the function (version 8) first: an older function refuses these reports, and the Reporter then keeps trying until it is updated. Requests copied into resumed Conversations that the earlier Reporter already sent stay counted twice in Insights, because reports already sent cannot be taken back.
 
 **Leaving a folder out.** Do this before install and before a backfill: reports already sent stay in Insights.
 
@@ -202,7 +203,7 @@ node ~/.claude/usage-reporter/claude-usage-reporter.mjs --dry-run --transcript <
 - The Project, as a folder name only: the git repository's folder name, or for a git worktree the main repository's folder name, or else the folder's own name. Never a path.
 - The Machine name.
 - The Claude Code version.
-- For each UTC day, model and agent kind: the number of requests, fresh input, cache-write, cache-read and output tokens, the largest context in one request, the number of tool calls and how many returned an error, and the first and last request time.
+- For each UTC day, model and agent kind: the number of requests, fresh input, cache-write (and how many of those went to the 1-hour cache), cache-read and output tokens, the largest context in one request, the number of tool calls and how many returned an error, and the first and last request time.
 
 **What is never sent.** Prompt text, replies, thinking, tool input, tool output, file names, file contents, folder paths, the git branch, and costs. Nothing from the `.meta.json` files beside sub-agent transcripts. Nothing about a Conversation in a folder that is left out. Each report is cumulative, so sending it again changes nothing.
 
@@ -212,7 +213,7 @@ node ~/.claude/usage-reporter/claude-usage-reporter.mjs --dry-run --transcript <
 
 ## Deploying
 
-Deploy in this order: the database script, then the function, then the page. The banner at the top of the page says which one is missing. The function is now version 7 (6 added Machines, the Reporter key in the page and hiding names; 7 sends each Account's Limits and no raw usage response): redeploy it and run the database script again. From version 7 the function and the page must be deployed together: an older page draws nothing from the new function, and the new page draws no Limits from an older function.
+Deploy in this order: the database script, then the function, then the page, then the Reporter on each Machine (run install again). The banner at the top of the page says which one is missing. The function is now version 8 (6 added Machines, the Reporter key in the page and hiding names; 7 sends each Account's Limits and no raw usage response; 8 accepts 1-hour cache writes): redeploy it and run the database script again. From version 7 the function and the page must be deployed together: an older page draws nothing from the new function, and the new page draws no Limits from an older function.
 
 Why the function goes before the page: a new page against an older function shows a banner asking you to redeploy the function, and no limits on the cards. An older page that still reads the provider's raw usage response, against the new function, shows "No usage data yet" on every card until the page is deployed too.
 

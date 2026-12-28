@@ -7,11 +7,11 @@ const rowOf = (c, day) => c.rows.find((r) => r.day === day);
 const sumRequests = (...bodies) => bodies.reduce((n, b) => n + b.conversations[0].rows.reduce((m, r) => m + r.requests, 0), 0);
 
 const RESUMED_ROW = {
-  day: "2026-03-12", model: "claude-opus-5-5", agent: "main", requests: 2, input: 11, cache_write: 0, cache_read: 0, output: 110,
+  day: "2026-03-12", model: "claude-opus-5-5", agent: "main", requests: 2, input: 11, cache_write: 0, cache_write_1h: 0, cache_read: 0, output: 110,
   max_context: 6, tool_calls: 1, tool_errors: 0, first_at: "2026-03-12T14:00:00.000Z", last_at: "2026-03-12T14:05:00.000Z",
 };
 const ORIGINAL_ROW = {
-  day: "2026-03-10", model: "claude-opus-5-5", agent: "main", requests: 3, input: 9, cache_write: 0, cache_read: 0, output: 90,
+  day: "2026-03-10", model: "claude-opus-5-5", agent: "main", requests: 3, input: 9, cache_write: 0, cache_write_1h: 0, cache_read: 0, output: 90,
   max_context: 4, tool_calls: 1, tool_errors: 1, first_at: "2026-03-10T09:00:00.000Z", last_at: "2026-03-10T09:10:00.000Z",
 };
 

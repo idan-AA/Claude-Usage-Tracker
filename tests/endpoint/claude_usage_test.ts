@@ -95,6 +95,7 @@ Deno.test("T4 a bad batch is rejected whole", OPTS, async (t) => {
     "first_at after last_at": (s) => s.rows[0].first_at = at(2, 2, 45).toISOString(),
     "tool_errors above tool_calls": (s) => s.rows[0].tool_errors = 6,
     "max_context above input and cache tokens": (s) => s.rows[0].max_context = 999_999,
+    "cache_write_1h above cache_write": (s) => s.rows[0].cache_write_1h = 1001,
     "unknown row key prompt": (s) => s.rows[0].prompt = "x",
     "unknown Conversation key cwd": (s) => s.cwd = "x",
     "project that is a path": (s) => s.project = "C:/work/app",

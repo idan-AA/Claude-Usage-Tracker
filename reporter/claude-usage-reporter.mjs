@@ -11,8 +11,8 @@
 // reported under that Conversation with agent kind sub.
 //
 // Sent: the Conversation id, the Account email, the Project (a folder name, never a path), the Machine name, the Claude Code
-// version, and per UTC day, model and agent kind: requests, four token counts, largest context, tool calls, tool errors,
-// first and last request time.
+// version, and per UTC day, model and agent kind: requests, four token counts, how many of the cache writes went to the
+// 1-hour cache, largest context, tool calls, tool errors, first and last request time.
 // Never sent: prompts, replies, thinking, tool input or output, file names or contents, folder paths, git branch, costs.
 // Every report is cumulative, so sending the same totals again changes nothing on the server.
 //
@@ -198,7 +198,7 @@ function readTranscript(filePath, agent, parentId = null) {
         || (typeof e.requestSessionId === "string" && e.requestSessionId !== "" && e.requestSessionId !== e.sessionId)
         || (isObj(e.forkedFrom) && typeof e.forkedFrom.sessionId === "string" && e.forkedFrom.sessionId !== "" && e.forkedFrom.sessionId !== e.sessionId);
       if (!r) {
-        r = { copied: false, at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, mid: null, input: 0, cache_write: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
+        r = { copied: false, at, model: m.model, agent: e.isSidechain === true ? "sub" : agent, mid: null, input: 0, cache_write: 0, cache_write_1h: 0, cache_read: 0, output: 0, toolUseIds: new Set(), accountUuid: currentAccount, requestId: null };
         all.push(r);
       }
       if (entryCopied) r.copied = true;
@@ -208,6 +208,7 @@ function readTranscript(filePath, agent, parentId = null) {
       if (at < r.at) r.at = at;
       r.input = Math.max(r.input, tokenValue(m.usage.input_tokens));
       r.cache_write = Math.max(r.cache_write, tokenValue(m.usage.cache_creation_input_tokens));
+      if (isObj(m.usage.cache_creation)) r.cache_write_1h = Math.max(r.cache_write_1h, tokenValue(m.usage.cache_creation.ephemeral_1h_input_tokens));
       r.cache_read = Math.max(r.cache_read, tokenValue(m.usage.cache_read_input_tokens));
       r.output = Math.max(r.output, tokenValue(m.usage.output_tokens));
       if (Array.isArray(m.content)) {
@@ -360,9 +361,9 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
 
   let rows = [];
   for (const g of groups.values()) {
-    let input = 0, cw = 0, cr = 0, out = 0, maxCtx = 0, first = Infinity, last = -Infinity, rowEmail = null;
+    let input = 0, cw = 0, cw1h = 0, cr = 0, out = 0, maxCtx = 0, first = Infinity, last = -Infinity, rowEmail = null;
     for (const r of g.reqs) {
-      input += r.input; cw += r.cache_write; cr += r.cache_read; out += r.output;
+      input += r.input; cw += r.cache_write; cw1h += Math.min(r.cache_write_1h, r.cache_write); cr += r.cache_read; out += r.output;
       maxCtx = Math.max(maxCtx, r.input + r.cache_write + r.cache_read);
       first = Math.min(first, r.at); last = Math.max(last, r.at);
       if (r.email) rowEmail = r.email;
@@ -371,7 +372,7 @@ function buildConversation({ id, project, machine, version, requests, erroredToo
     for (const t of g.tools) if (erroredToolUseIds.has(t)) errors++;
     const row = {
       day: g.day, model: g.model, agent: g.agent, requests: g.reqs.length,
-      input: capTokens(input), cache_write: capTokens(cw), cache_read: capTokens(cr), output: capTokens(out),
+      input: capTokens(input), cache_write: capTokens(cw), cache_write_1h: capTokens(cw1h), cache_read: capTokens(cr), output: capTokens(out),
       max_context: capTokens(maxCtx), tool_calls: g.tools.size, tool_errors: errors,
       first_at: new Date(first).toISOString(), last_at: new Date(last).toISOString(),
     };
@@ -532,6 +533,7 @@ function prepareConversation({ id, files, hookCwd, ctx }) {
         if (r.at < m.at) m.at = r.at;
         m.input = Math.max(m.input, r.input);
         m.cache_write = Math.max(m.cache_write, r.cache_write);
+        m.cache_write_1h = Math.max(m.cache_write_1h, r.cache_write_1h);
         m.cache_read = Math.max(m.cache_read, r.cache_read);
         m.output = Math.max(m.output, r.output);
         for (const t of r.toolUseIds) m.toolUseIds.add(t);
@@ -704,19 +706,23 @@ function entryTooLarge(entry) {
     || entry.sub.files.some((f) => f.size > maxTranscriptBytes()) || entry.totalSize > maxConversationBytes();
 }
 
+// Raised when a report gains a figure, so what was already sent is sent once more. 2: cache_write_1h.
+const STATE_VERSION = 2;
 function newState() {
-  const state = { v: 1, createdAt: Date.now(), backfillSince: null, files: Object.create(null) };
+  const state = { v: STATE_VERSION, createdAt: Date.now(), backfillSince: null, files: Object.create(null) };
   Object.defineProperty(state, "dirty", { value: true, writable: true, enumerable: false });
   return state;
 }
 
 // A state that is missing, does not parse or has another version is replaced by a new one (logged only when the file existed).
+// A version 1 state keeps its dates but not its files, so everything sent without cache_write_1h is read and sent once more,
+// including what an earlier backfill sent.
 function loadState() {
   let text;
   try { text = fs.readFileSync(statePath(), "utf8"); } catch { return newState(); }
   let v = null;
   try { v = JSON.parse(text); } catch { v = null; }
-  if (!isObj(v) || v.v !== 1 || typeof v.createdAt !== "number" || !Number.isFinite(v.createdAt) || !isObj(v.files)) {
+  if (!isObj(v) || (v.v !== 1 && v.v !== STATE_VERSION) || typeof v.createdAt !== "number" || !Number.isFinite(v.createdAt) || !isObj(v.files)) {
     log("warn", "state was unreadable or from another version; starting a new one");
     return newState();
   }
@@ -724,6 +730,7 @@ function loadState() {
   state.dirty = false;
   state.createdAt = v.createdAt;
   state.backfillSince = typeof v.backfillSince === "number" && Number.isFinite(v.backfillSince) ? v.backfillSince : null;
+  if (v.v !== STATE_VERSION) { state.dirty = true; return state; }
   for (const folder of Object.keys(v.files)) {
     if (!isObj(v.files[folder])) continue;
     const m = Object.create(null);
@@ -864,6 +871,10 @@ function addToBatch(batch, item, limits) {
 // 400 messages that depend on the clock (a skewed Machine clock, or the server's date window): never permanent.
 const TIME_DEPENDENT = /must not be in the future|must be from 2025-01-01 to/;
 
+// The 400 of a function older than this Reporter. It is about every Conversation, so none is marked as rejected: the next run
+// tries again, and nothing is lost when the function is deployed later.
+const OLDER_FUNCTION = /\.cache_write_1h: unknown field$/;
+
 // Marks the state from the endpoint's answer. 200: every item with a state key. 400 naming conversations[<i>]: only item i, as
 // rejected (not retried until its transcript changes), unless the message depends on the clock: then nothing is marked and the
 // item is only excluded from a retry (index says which). Anything else: nothing.
@@ -876,6 +887,7 @@ function markResult(state, items, res) {
     const m = /"error"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(res.text || "");
     let message = m ? m[1] : "";
     try { const j = JSON.parse(res.text); if (isObj(j) && typeof j.error === "string") message = j.error; } catch { /* text was cut: use the pattern */ }
+    if (OLDER_FUNCTION.test(message)) return { ok: false, index: null, rejectedId: null, message };
     const idx = /^conversations\[(\d+)\]/.exec(message);
     const it = idx ? items[Number(idx[1])] : undefined;
     if (it) {

@@ -254,7 +254,7 @@ test("SA9 after an upgrade, Conversations with sub-agent files are sent again an
   const c = putMain(e, "conv-c");
   putSub(e, "conv-a", "a1", 3);
   const sig = (f) => { const st = fs.statSync(f); return `${st.size}:${Math.trunc(st.mtimeMs)}`; };
-  fs.writeFileSync(path.join(e.claudeDir, "usage-reporter", "state.json"), JSON.stringify({ v: 1, createdAt: Date.now() - 86400000, backfillSince: null, files: { [F]: { "conv-a": sig(a), "conv-c": sig(c) } } }));
+  fs.writeFileSync(path.join(e.claudeDir, "usage-reporter", "state.json"), JSON.stringify({ v: 2, createdAt: Date.now() - 86400000, backfillSince: null, files: { [F]: { "conv-a": sig(a), "conv-c": sig(c) } } }));
   await hook(e, x);
   assert.deepEqual(postedIds(server), [["conv-x"], ["conv-a"]]);
   assert.equal(row(convOf(server, "conv-a"), "sub").requests, 3);

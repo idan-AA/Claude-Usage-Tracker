@@ -8,7 +8,7 @@ import path from "node:path";
 const noOwner = (txt) => txt.split("\n").filter((l) => !l.includes('"type":"session-owner"')).join("\n");
 const A1_AT = "2026-03-14T10:01:00.000Z";
 const A1_ROW = {
-  day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 2, input: 25, cache_write: 200, cache_read: 2300, output: 100,
+  day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 2, input: 25, cache_write: 200, cache_write_1h: 0, cache_read: 2300, output: 100,
   max_context: 1405, tool_calls: 2, tool_errors: 0, first_at: "2026-03-14T10:01:00.000Z", last_at: "2026-03-14T10:02:00.000Z",
 };
 
