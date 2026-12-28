@@ -21,7 +21,7 @@ const lockPath = (e) => path.join(e.claudeDir, "usage-reporter", "state.lock");
 const reporterFiles = (e) => { try { return fs.readdirSync(path.join(e.claudeDir, "usage-reporter")); } catch { return []; } };
 const signature = (file) => { const s = fs.statSync(file); return `${s.size}:${Math.trunc(s.mtimeMs)}`; };
 const flat = (server) => postedIds(server).flat();
-const validState = (st) => st && st.v === 1 && typeof st.createdAt === "number" && st.files && typeof st.files === "object";
+const validState = (st) => st && st.v === 2 && typeof st.createdAt === "number" && st.files && typeof st.files === "object";
 const entryCount = (st) => Object.values(st.files).reduce((n, m) => n + Object.keys(m).length, 0);
 
 // Logs collected from T1 to T10, checked by T11.
@@ -38,7 +38,7 @@ test("T1 the state file has exactly the I-10 shape, with real sizes and truncate
   const st = readState(e);
   assert.equal(typeof st.createdAt, "number");
   assert.deepEqual(st, {
-    v: 1, createdAt: st.createdAt, backfillSince: null,
+    v: 2, createdAt: st.createdAt, backfillSince: null,
     files: { [F1]: { "conv-a": signature(a), "conv-c": signature(c) }, [F2]: { "conv-b": signature(b) } },
   });
   keep(e);
@@ -90,6 +90,23 @@ test("T2 an unparsable state file is replaced and the run posts what a run with 
 
 test("T3 a state file of another version is replaced and the run posts what a run with no state posts", async (t) => {
   await postsWithBrokenState(t, '{"v":99,"createdAt":1,"files":{}}');
+});
+
+test("T3b a version 1 state keeps its dates and everything in it is sent once more", async (t) => {
+  const { server, e } = await sweepEnv(t);
+  const a = put(e, "conv-a", { folder: F1, ageMs: 10 * MIN });
+  const b = put(e, "conv-b", { folder: F2, ageMs: 9 * MIN });
+  fs.mkdirSync(path.dirname(statePath(e)), { recursive: true });
+  fs.writeFileSync(statePath(e), JSON.stringify({ v: 1, createdAt: 1000, backfillSince: 500, files: { [F1]: { "conv-a": signature(a) }, [F2]: { "conv-b": signature(b) } } }));
+  await hook(e, a);
+  assert.deepEqual(postedIds(server), [["conv-a"], ["conv-b"]]);
+  assert.deepEqual(readState(e), {
+    v: 2, createdAt: 1000, backfillSince: 500, files: { [F1]: { "conv-a": signature(a) }, [F2]: { "conv-b": signature(b) } },
+  });
+  await hook(e, a);
+  assert.equal(server.requests.length, 2);
+  assert.doesNotMatch(readLog(e.env), /starting a new one/);
+  keep(e);
 });
 
 test("T4 a fresh lock held by another run: only the current Conversation is posted, nothing is saved or touched", async (t) => {

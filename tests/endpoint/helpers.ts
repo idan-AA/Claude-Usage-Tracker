@@ -170,6 +170,7 @@ export type RowIn = {
   requests: number;
   input: number;
   cache_write: number;
+  cache_write_1h?: number;
   cache_read: number;
   output: number;
   max_context: number;

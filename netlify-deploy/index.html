@@ -1496,7 +1496,7 @@ function convCov(C) {
 }
 function convWtsTip(C) {
   return "Weighted tokens: each token kind and model weighed by the ratios of the public API prices; 1 = one fresh input token on Opus 5.5. " + CONV_EST +
-    ((C && C.wts) || []).map((w) => "\n" + w.l + ": input " + w.in + ", cache write " + w.cw + ", cache read " + w.cr + ", output " + w.out).join("");
+    ((C && C.wts) || []).map((w) => "\n" + w.l + ": input " + w.in + ", cache write " + w.cw + (w.cw1h == null ? "" : " (1-hour " + w.cw1h + ")") + ", cache read " + w.cr + ", output " + w.out).join("");
 }
 function convEpCell(r, cov) {
   if (!r.a) return '<td class="r" data-tip="Not connected to an Account, so there are no Points to share.">No Account</td>';

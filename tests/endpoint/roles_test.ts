@@ -50,7 +50,7 @@ const withoutCredits = (rows: Row[]): Row[] =>
 Deno.test("L1 no role gets the raw response", OPTS, async () => {
   for (const key of [env.keys.owner, env.keys.admin, env.keys.viewer]) {
     const json = await list(key);
-    assertEquals(json.version, 7);
+    assertEquals(json.version, 8);
     assert(json.accounts.length >= 2, "the list has Accounts");
     for (const a of json.accounts) assert(!("usage" in a), `Account ${a.id} has no usage`);
   }
@@ -88,10 +88,10 @@ Deno.test("L4 a viewer sees every Limit, availability, reset and share an admin 
   }
 });
 
-Deno.test("L5 ping reports version 7 to every role", OPTS, async () => {
+Deno.test("L5 ping reports version 8 to every role", OPTS, async () => {
   for (const key of [env.keys.owner, env.keys.admin, env.keys.viewer]) {
     const r = await post("ping", {}, key);
     assertEquals(r.status, 200);
-    assertEquals(r.json.version, 7);
+    assertEquals(r.json.version, 8);
   }
 });

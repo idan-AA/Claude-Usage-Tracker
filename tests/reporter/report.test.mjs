@@ -9,7 +9,7 @@ import { SAMPLES, TEST_KEY, makeEnv, useSample, startServer, runReporter, hookIn
 const cleanName = (s) => (String(s).replace(/[\u0000-\u001f\u007f]/g, "") || "unknown").slice(0, 200);
 
 function row(day, model, agent, n, extra = {}) {
-  return { day, model, agent, requests: n, input: n, cache_write: 0, cache_read: 0, output: 10 * n, max_context: 1, tool_calls: 0, tool_errors: 0, ...extra };
+  return { day, model, agent, requests: n, input: n, cache_write: 0, cache_write_1h: 0, cache_read: 0, output: 10 * n, max_context: 1, tool_calls: 0, tool_errors: 0, ...extra };
 }
 
 function r1Body(machine = cleanName(os.hostname())) {
@@ -18,7 +18,7 @@ function r1Body(machine = cleanName(os.hostname())) {
     conversations: [{
       id: "conv-1", email: "first@example.test", project: "sample-project", machine, version: "2.1.3",
       rows: [{
-        day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 3, input: 35, cache_write: 300, cache_read: 3300, output: 150,
+        day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 3, input: 35, cache_write: 300, cache_write_1h: 0, cache_read: 3300, output: 150,
         max_context: 1405, tool_calls: 3, tool_errors: 1, first_at: "2026-03-14T10:00:00.000Z", last_at: "2026-03-14T10:02:00.000Z",
       }],
     }],
@@ -33,6 +33,17 @@ test("R1 counts each model request once and posts the cumulative totals", async 
   assert.equal(server.requests.length, 1);
   assertPost(server.requests[0]);
   assert.deepEqual(server.requests[0].body, r1Body());
+});
+
+test("R1b reports how many cache writes went to the 1-hour cache, counted once per request", async (t) => {
+  const split = (text) => text.split("\n").map((l) => (l.includes('"requestId":"req_A1"')
+    ? l.replace('"cache_creation_input_tokens":100', '"cache_creation_input_tokens":100,"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":70}')
+    : l)).join("\n");
+  const { server } = await runHook(t, { sample: "counting.jsonl", edit: split });
+  assertPost(server.requests[0]);
+  const want = r1Body();
+  want.conversations[0].rows[0].cache_write_1h = 70;
+  assert.deepEqual(server.requests[0].body, want);
 });
 
 test("R2 splits by UTC day and model", async (t) => {
@@ -100,7 +111,7 @@ test("R1b a request counts once when its entries are interleaved or carry only t
   assert.equal(server.requests.length, 1);
   assertPost(server.requests[0]);
   assert.deepEqual(server.requests[0].body.conversations[0].rows, [{
-    day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 4, input: 36, cache_write: 0, cache_read: 0, output: 110,
+    day: "2026-03-14", model: "claude-opus-5-5", agent: "main", requests: 4, input: 36, cache_write: 0, cache_write_1h: 0, cache_read: 0, output: 110,
     max_context: 20, tool_calls: 1, tool_errors: 0, first_at: "2026-03-14T10:00:00.000Z", last_at: "2026-03-14T10:00:20.000Z",
   }]);
 });

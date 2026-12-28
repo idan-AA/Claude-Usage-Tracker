@@ -294,7 +294,7 @@ test("S15 a damaged state file is replaced and logged once", async (t) => {
   await hook(e, f.a);
   assert.equal(server.requests.length, 2);
   assert.equal((readLog(e.env).match(/state was unreadable or from another version/g) || []).length, 1);
-  assert.equal(readState(e).v, 1);
+  assert.equal(readState(e).v, 2);
 });
 
 test("S16 no projects folder: the current Conversation is still reported, with no warning", async (t) => {
@@ -351,6 +351,25 @@ test("S18 a 400 naming one swept Conversation: it is marked, the others are post
   for (const [folder, id] of [[F1, "conv-a"], [F2, "conv-b"], [F2, "conv-d"]]) assert.match(st.files[folder][id], plainSig);
   assert.match(readLog(e.env), /error conv-c: rejected by the endpoint/);
   assert.match(readLog(e.env), /info sent 2 Conversations: 2 rows/);
+});
+
+test("S18b a function older than the Reporter refuses the new field: nothing is marked, and all is sent once it is updated", async (t) => {
+  let older = true;
+  const { server, e } = await sweepEnv(t, {
+    mode: () => (older ? { status: 400, json: { error: "conversations[0].rows[0].cache_write_1h: unknown field" } } : OK),
+  });
+  const a = put(e, "conv-a", { folder: F1, ageMs: 10 * MIN });
+  put(e, "conv-b", { folder: F2, ageMs: 9 * MIN });
+  await hook(e, a);
+  assert.deepEqual(postedIds(server), [["conv-a"], ["conv-b"]]);
+  assert.deepEqual(readState(e)?.files ?? {}, {});
+  assert.match(readLog(e.env), /cache_write_1h: unknown field/);
+  older = false;
+  await hook(e, a);
+  assert.deepEqual(postedIds(server).slice(2), [["conv-a"], ["conv-b"]]);
+  const st = readState(e);
+  assert.match(st.files[F1]["conv-a"], plainSig);
+  assert.match(st.files[F2]["conv-b"], plainSig);
 });
 
 test("S19 an unreachable endpoint: only the current post is tried, the backlog is not read", async (t) => {

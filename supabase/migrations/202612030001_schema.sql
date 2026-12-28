@@ -370,7 +370,8 @@ create table if not exists public.claude_usage_conversations (
   client_version    text        not null default '',    -- Claude Code version
   requests          integer     not null default 0,
   input_tokens      bigint      not null default 0,
-  cache_write_tokens bigint     not null default 0,
+  cache_write_tokens bigint     not null default 0,     -- every cache write, 5-minute and 1-hour
+  cache_write_1h_tokens bigint  not null default 0,     -- the part of cache_write_tokens written to the 1-hour cache; 0 when not reported
   cache_read_tokens bigint      not null default 0,
   output_tokens     bigint      not null default 0,
   max_context       bigint      not null default 0,     -- largest input + cache tokens in one request
@@ -382,6 +383,8 @@ create table if not exists public.claude_usage_conversations (
   updated_at        timestamptz not null default now(), -- last changed
   primary key (conversation_id, day, model, agent)
 );
+
+alter table public.claude_usage_conversations add column if not exists cache_write_1h_tokens bigint not null default 0;
 
 create index if not exists claude_usage_conversations_day_idx on public.claude_usage_conversations (day);
 create index if not exists claude_usage_conversations_email_idx on public.claude_usage_conversations (lower(account_email));
@@ -430,11 +433,13 @@ begin
   up as (
     insert into public.claude_usage_conversations as c (
       conversation_id, day, model, agent, account_email, project, machine, client_version,
-      requests, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, max_context,
+      requests, input_tokens, cache_write_tokens, cache_write_1h_tokens, cache_read_tokens, output_tokens, max_context,
       tool_calls, tool_errors, first_at, last_at
     )
     select conversation_id, day, model, agent, account_email, project, machine, client_version,
-           requests, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, max_context,
+           requests, input_tokens, cache_write_tokens,
+           coalesce(cache_write_1h_tokens, 0), -- absent when the edge function is older than this script
+           cache_read_tokens, output_tokens, max_context,
            tool_calls, tool_errors, first_at, last_at
       from r
     on conflict (conversation_id, day, model, agent) do update set
@@ -445,6 +450,7 @@ begin
       requests           = excluded.requests,
       input_tokens       = excluded.input_tokens,
       cache_write_tokens = excluded.cache_write_tokens,
+      cache_write_1h_tokens = excluded.cache_write_1h_tokens,
       cache_read_tokens  = excluded.cache_read_tokens,
       output_tokens      = excluded.output_tokens,
       max_context        = excluded.max_context,
@@ -455,11 +461,11 @@ begin
       updated_at         = now()
     where excluded.last_at >= c.last_at
       and (c.account_email, c.project, c.machine, c.client_version, c.requests, c.input_tokens,
-           c.cache_write_tokens, c.cache_read_tokens, c.output_tokens, c.max_context,
+           c.cache_write_tokens, c.cache_write_1h_tokens, c.cache_read_tokens, c.output_tokens, c.max_context,
            c.tool_calls, c.tool_errors, c.first_at, c.last_at)
           is distinct from
           (excluded.account_email, excluded.project, excluded.machine, excluded.client_version,
-           excluded.requests, excluded.input_tokens, excluded.cache_write_tokens,
+           excluded.requests, excluded.input_tokens, excluded.cache_write_tokens, excluded.cache_write_1h_tokens,
            excluded.cache_read_tokens, excluded.output_tokens, excluded.max_context,
            excluded.tool_calls, excluded.tool_errors, excluded.first_at, excluded.last_at)
     returning (xmax = 0) as ins
@@ -491,9 +497,11 @@ grant execute on function public.claude_usage_ingest(jsonb) to service_role;
 -- lower-cased model name; the first match wins and the last row (empty pattern) is the
 -- default for any other model. Unit: 1 = one fresh input token on Claude Opus 5.5.
 -- Each weight is the public API price divided by Opus 5.5's input price ($4 per million),
--- from https://platform.claude.com/docs/en/about-claude/pricing as read on 2026-12-17.
--- Cache writes use the 5-minute cache write price; Haiku 5.5 uses its prices for prompts
--- up to 100K tokens. An estimate: the provider does not publish how tokens count against
+-- from https://platform.claude.com/docs/en/about-claude/pricing as read on 2026-12-28.
+-- w_cw is the 5-minute cache write price. A 1-hour cache write costs twice the input price on
+-- every model, so claude_usage_conversations_report uses w_in * 2 for it. Haiku 5.5 uses its
+-- prices for prompts up to 100K tokens. The version 5 rows do not match a later 5.x model
+-- (5-7, 5-10): a model not listed yet uses its family's "Other" row. An estimate: the provider does not publish how tokens count against
 -- the Limits. To correct a weight, edit this list and run the script again.
 create or replace function public.claude_usage_weights()
 returns table (ord int, pat text, l text, w_in numeric, w_cw numeric, w_cr numeric, w_out numeric)
@@ -503,12 +511,12 @@ as $fn$
   select * from (values
     (10, '(fable|mythos)-5-2', 'Fable 5.2', 2::numeric, 2.5::numeric, 0.05::numeric, 10::numeric),
     (20, '(fable|mythos)-5-1', 'Fable 5.1', 2.5, 3.125, 0.0625, 12.5),
-    (30, '(fable|mythos)-5', 'Fable 5', 2.5, 3.125, 0.25, 12.5),
-    (40, 'opus-5-5', 'Opus 5.5', 1, 1.25, 0.05, 5),
-    (50, 'opus-(5|4-[5-8])', 'Opus 4.5 to 5', 1.25, 1.5625, 0.125, 6.25),
+    (30, '(fable|mythos)-5(?!-\d{1,2}(\D|$))', 'Fable 5', 2.5, 3.125, 0.25, 12.5),
+    (40, 'opus-5-[56]', 'Opus 5.5 and 5.6', 1, 1.25, 0.05, 5),
+    (50, 'opus-(5(?!-\d{1,2}(\D|$))|4-[5-8])', 'Opus 4.5 to 5', 1.25, 1.5625, 0.125, 6.25),
     (60, 'opus-4', 'Opus 4 and 4.1', 3.75, 4.6875, 0.375, 18.75),
-    (70, 'sonnet-5-5', 'Sonnet 5.5', 0.5, 0.625, 0.025, 2.5),
-    (80, 'sonnet-5', 'Sonnet 5', 0.5, 0.625, 0.05, 2.5),
+    (70, 'sonnet-5-[56]', 'Sonnet 5.5 and 5.6', 0.5, 0.625, 0.025, 2.5),
+    (80, 'sonnet-5(?!-\d{1,2}(\D|$))', 'Sonnet 5', 0.5, 0.625, 0.05, 2.5),
     (90, 'sonnet-4', 'Sonnet 4 to 4.6', 0.75, 0.9375, 0.075, 3.75),
     (100, 'haiku-5-5', 'Haiku 5.5', 0.025, 0.03125, 0.0025, 0.125),
     (110, 'haiku-4-5', 'Haiku 4.5', 0.25, 0.3125, 0.025, 1.25),
@@ -625,7 +633,8 @@ wm as (
 ),
 rw as (
   select rv.*,
-         rv.input_tokens * wm.w_in + rv.cache_write_tokens * wm.w_cw
+         rv.input_tokens * wm.w_in + (rv.cache_write_tokens - rv.cache_write_1h_tokens) * wm.w_cw
+           + rv.cache_write_1h_tokens * wm.w_in * 2 -- 1-hour cache writes: twice the input price
            + rv.cache_read_tokens * wm.w_cr + rv.output_tokens * wm.w_out as wtk
     from rv join wm on wm.model = rv.model
 ),
@@ -864,7 +873,7 @@ select jsonb_build_object(
             order by w desc, a), '[]'::jsonb)
             from cov),
   'wts', (select coalesce(jsonb_agg(jsonb_build_object(
-            'l', l, 'in', w_in, 'cw', w_cw, 'cr', w_cr, 'out', w_out) order by ord), '[]'::jsonb)
+            'l', l, 'in', w_in, 'cw', w_cw, 'cw1h', w_in * 2, 'cr', w_cr, 'out', w_out) order by ord), '[]'::jsonb)
             from wtab)
 );
 $fn$;
